@@ -1,0 +1,30 @@
+[project]
+name = "lophius"
+version = "1.0.0"
+description = "A workbench for language model research"
+readme = "README.md"
+license = "AGPL-3.0-or-later"
+authors = [
+    { name = "Philipp Emanuel Weidmann", email = "pew@worldwidemann.com" }
+]
+requires-python = ">=3.10"
+dependencies = [
+    "accelerate~=1.14",
+    "datasets~=5.0",
+    "huggingface-hub~=1.21",
+    "ipywidgets~=8.1",
+    "panel~=1.9",
+    "torch",  # version deliberately unspecified
+    "torchvision",  # version deliberately unspecified
+    "transformers[kernels]~=5.12",
+]
+
+[dependency-groups]
+dev = [
+    "ruff>=0.15.20",
+    "ty>=0.0.55",
+]
+
+[build-system]
+requires = ["uv_build>=0.11.21,<0.12.0"]
+build-backend = "uv_build"
