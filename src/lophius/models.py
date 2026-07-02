@@ -701,21 +701,25 @@ def _github_source_url(cls: type) -> str | None:
 
 
 def _class_link(cls: type) -> str:
-    """Render a class name as Markdown, linking to its GitHub source if available.
+    """Render a class name, linking to its GitHub source if available.
 
     Args:
         cls: The class to render.
 
     Returns:
-        A Markdown fragment containing the class name in code formatting,
-        hyperlinked to its source file when the class lives in ``transformers``
-        or ``torch``.
+        A fragment (rendered within Markdown) containing the class name in code
+        formatting. When the class lives in ``transformers`` or ``torch`` it is
+        hyperlinked to its source file via an HTML anchor that opens in a new
+        tab; otherwise it is plain Markdown inline code.
     """
     name = cls.__name__
     url = _github_source_url(cls)
     if url is None:
         return f"`{name}`"
-    return f"[`{name}`]({url})"
+    # Use an inline HTML anchor (rather than a Markdown link) so ``target``
+    # can be set, opening the source in a new tab instead of navigating away
+    # from the notebook.
+    return f'<a href="{url}" target="_blank" rel="noopener"><code>{name}</code></a>'
 
 
 def _format_count(value: int) -> str:
@@ -805,7 +809,12 @@ class ModelViewer(Viewer):
         # repository when the source is a Hub identifier.
         source_url = model.source_url
         if source_url is not None:
-            source_md = f"# [{model.source}]({source_url})"
+            # Inline HTML anchor so the Hub link opens in a new tab rather than
+            # navigating away from the notebook.
+            source_md = (
+                f'# <a href="{source_url}" target="_blank" rel="noopener">'
+                f"{model.source}</a>"
+            )
         else:
             source_md = f"# {model.source}"
         heading = pn.pane.Markdown(source_md, margin=(0, 10))
