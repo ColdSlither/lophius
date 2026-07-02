@@ -788,17 +788,17 @@ class ModelViewer(Viewer):
         # matching content panel is swapped in separately (see ``__panel__``).
         self._tabs: list[pn.viewable.Viewable] = [
             self._build_model_tab(),
-            self._build_tokenizer_tab(),
             self._build_architecture_tab(),
             self._build_config_tab(),
+            self._build_tokenizer_tab(),
         ]
 
         self._menu = pmui.TabMenu(
             items=[
                 {"label": "Model", "icon": "psychology"},
-                {"label": "Tokenizer", "icon": "abc"},
                 {"label": "Architecture", "icon": "account_tree"},
                 {"label": "Config", "icon": "tune"},
+                {"label": "Tokenizer", "icon": "abc"},
             ],
             active=0,
             color="primary",
