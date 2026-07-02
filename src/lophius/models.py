@@ -10,6 +10,7 @@ from collections import Counter
 from contextlib import suppress
 from typing import Any, Iterable, cast
 
+import pandas as pd
 import panel as pn
 import panel_material_ui as pmui
 import torch
@@ -760,12 +761,16 @@ _MATERIAL_COLORS: dict[str, str] = {
 class ModelViewer(Viewer):
     """A Panel viewer that renders a tabbed summary of a :class:`Model`.
 
-    The viewer exposes three tabs:
+    The viewer exposes five tabs:
 
-    * **Model** -- basic information and statistics about the model and its
-      tokenizer, with links to the relevant Transformers source files.
-    * **Layers** -- a tree view of the model's modules and their subcomponents.
+    * **Model** -- basic information and statistics about the model, with links
+      to the relevant Transformers and PyTorch source files.
+    * **Architecture** -- a tree view of the model's modules and their
+      subcomponents.
     * **Config** -- an editable JSON view of the model configuration.
+    * **Tokenizer** -- tokenizer details and an editable chat template.
+    * **Vocabulary** -- a read-only table of every token in the tokenizer's
+      vocabulary and its per-token flags.
 
     Attributes:
         model: The model being displayed.
@@ -791,6 +796,7 @@ class ModelViewer(Viewer):
             self._build_architecture_tab(),
             self._build_config_tab(),
             self._build_tokenizer_tab(),
+            self._build_vocabulary_tab(),
         ]
 
         self._menu = pmui.TabMenu(
@@ -799,6 +805,7 @@ class ModelViewer(Viewer):
                 {"label": "Architecture", "icon": "account_tree"},
                 {"label": "Config", "icon": "tune"},
                 {"label": "Tokenizer", "icon": "abc"},
+                {"label": "Vocabulary", "icon": "menu_book"},
             ],
             active=0,
             color="primary",
@@ -921,8 +928,7 @@ class ModelViewer(Viewer):
                         ("Dtype", f"`{model.dtype}`"),
                         (
                             "Devices",
-                            ", ".join(f"`{device}`" for device in model.devices)
-                            or "—",
+                            ", ".join(f"`{device}`" for device in model.devices) or "—",
                         ),
                     ]
                 ),
@@ -1131,6 +1137,112 @@ class ModelViewer(Viewer):
 
         return self._tab_container(editor)
 
+    def _build_vocabulary_tab(self) -> pn.viewable.Viewable:
+        """Build the *Vocabulary* tab with a read-only table of every token.
+
+        The tab renders the tokenizer's entire vocabulary in a
+        :class:`~panel.widgets.Tabulator`, one row per token id. Alongside the
+        id and token string, the columns expose the per-token
+        :class:`~tokenizers.AddedToken` flags (``special``, ``single_word``,
+        ``lstrip``, ``rstrip``, ``normalized``). Tokens that carry explicit
+        added-token metadata are populated from it; ordinary vocabulary tokens
+        fall back to the ``AddedToken`` defaults.
+
+        The table is read-only: base vocabulary tokens are owned by the
+        underlying model and have no supported in-place edit path, and the
+        added-token flags are surfaced purely for inspection.
+
+        Returns:
+            A Panel layout containing the vocabulary table.
+        """
+        tokenizer = self.model.tokenizer
+
+        # ``added_tokens_decoder`` maps ids to the rich ``AddedToken`` objects
+        # that carry the flags; ``get_vocab`` covers the full token set
+        # (base vocabulary plus added tokens) as a content-to-id mapping.
+        added_tokens = tokenizer.added_tokens_decoder
+        id_to_content = {index: token for token, index in tokenizer.get_vocab().items()}
+
+        # The boolean ``AddedToken`` flags, in display order. ``normalized``
+        # defaults to ``True`` while the rest default to ``False``.
+        flag_defaults: dict[str, bool] = {
+            "special": False,
+            "single_word": False,
+            "lstrip": False,
+            "rstrip": False,
+            "normalized": True,
+        }
+
+        rows: list[dict[str, Any]] = []
+        for index in sorted(id_to_content):
+            token = added_tokens.get(index)
+            row: dict[str, Any] = {
+                "id": index,
+                "token": token.content if token is not None else id_to_content[index],
+            }
+            for flag, default in flag_defaults.items():
+                row[flag] = bool(getattr(token, flag)) if token is not None else default
+            rows.append(row)
+
+        dataframe = pd.DataFrame(
+            rows, columns=["id", "token", *flag_defaults]
+        ).set_index("id")
+
+        # Render the boolean flags as tick/cross marks for readability.
+        formatters: dict[str, Any] = {
+            flag: {"type": "tickCross"} for flag in flag_defaults
+        }
+
+        # Configure header filters explicitly. Because ``header_filters`` is a
+        # dict, only the columns listed here get a filter, so the ``id`` index
+        # and ``token`` column must be included alongside the flags.
+        #
+        # The default boolean filter is a two-state checkbox that, once clicked,
+        # can only toggle between matching ``True`` and ``False`` with no way
+        # back to the unfiltered state. A *tristate* ``tickCross`` filter adds a
+        # third, indeterminate state whose ``None`` value applies no filter,
+        # restoring the ability to clear the filter (checked → unchecked →
+        # indeterminate → ...).
+        header_filters: dict[str, Any] = {
+            "id": {"type": "number"},
+            "token": {"type": "input", "func": "like"},
+        }
+        for flag in flag_defaults:
+            header_filters[flag] = {
+                "type": "tickCross",
+                "tristate": True,
+                "indeterminateValue": None,
+            }
+
+        # Fixed widths for the id index (wide enough for large ids plus the
+        # number filter) and each boolean flag column. The ``token`` column is
+        # left unsized so that, under the ``fit_columns`` layout, it expands to
+        # fill whatever width remains.
+        widths: dict[str, int] = {"id": 110}
+        for flag in flag_defaults:
+            widths[flag] = 140
+
+        table = pn.widgets.Tabulator(
+            dataframe,
+            formatters=formatters,
+            widths=widths,
+            # Stretch columns to fill the table width; columns without an
+            # explicit width (here just ``token``) absorb the remaining space.
+            layout="fit_columns",
+            # The vocabulary is presented for inspection only.
+            disabled=True,
+            # Paginate locally so the (potentially very large) vocabulary stays
+            # responsive, and expose header filters for quick token lookup.
+            pagination="local",
+            page_size=100,
+            header_filters=header_filters,
+            show_index=True,
+            sizing_mode="stretch_width",
+            height=700,
+        )
+
+        return self._tab_container(table)
+
     @staticmethod
     def _stat_row(stats: Iterable[tuple[str, int, str]]) -> pn.viewable.Viewable:
         """Render a row of headline statistics as colored number indicators.
@@ -1308,7 +1420,7 @@ class ModelViewer(Viewer):
         return pn.Column(
             self._menu,
             *self._tabs,
-            height=780,
+            height=830,
             scroll=True,
             sizing_mode="stretch_width",
         )

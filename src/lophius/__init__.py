@@ -13,8 +13,9 @@ _CSS_PATH = Path(__file__).parent / "styles.css"
 def init():
     pn.extension(
         "ace",
-        "jsoneditor",
         "codeeditor",
+        "jsoneditor",
+        "tabulator",
         design="material",
         sizing_mode="stretch_width",
     )

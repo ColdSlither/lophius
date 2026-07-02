@@ -13,6 +13,7 @@ dependencies = [
     "datasets~=5.0",
     "huggingface-hub~=1.21",
     "ipywidgets~=8.1",
+    "pandas~=2.3",
     "panel~=1.9",
     "panel-material-ui~=0.12",
     "torch",  # version deliberately unspecified
