@@ -782,11 +782,26 @@ class ModelViewer(Viewer):
         """
         self.model = model
         super().__init__(**params)
-        self._layout = pn.Tabs(
-            ("Model", self._build_model_tab()),
-            ("Tokenizer", self._build_tokenizer_tab()),
-            ("Architecture", self._build_architecture_tab()),
-            ("Config", self._build_config_tab()),
+
+        # The tab contents, in the same order as the menu items below. ``TabMenu``
+        # is a navigation widget that only reports the active index, so the
+        # matching content panel is swapped in separately (see ``__panel__``).
+        self._tabs: list[pn.viewable.Viewable] = [
+            self._build_model_tab(),
+            self._build_tokenizer_tab(),
+            self._build_architecture_tab(),
+            self._build_config_tab(),
+        ]
+
+        self._menu = pmui.TabMenu(
+            items=[
+                {"label": "Model", "icon": "psychology"},
+                {"label": "Tokenizer", "icon": "abc"},
+                {"label": "Architecture", "icon": "account_tree"},
+                {"label": "Config", "icon": "tune"},
+            ],
+            active=0,
+            color="primary",
             sizing_mode="stretch_width",
         )
 
@@ -1283,10 +1298,27 @@ class ModelViewer(Viewer):
         ]
         return pn.Column(*items, sizing_mode="stretch_width")
 
+    def _active_tab(self, active: int | None) -> pn.viewable.Viewable:
+        """Return the tab content for the currently selected menu item.
+
+        Args:
+            active: The index of the active menu item, or ``None`` before any
+                selection has been made.
+
+        Returns:
+            The content of the selected tab, defaulting to the first tab.
+        """
+        return self._tabs[active or 0]
+
     def __panel__(self) -> pn.viewable.Viewable:
         """Return the Panel object used to render this viewer.
 
         Returns:
-            The renderable Panel layout for the model summary.
+            The renderable Panel layout for the model summary: a Material tab
+            menu above the content of the currently selected tab.
         """
-        return self._layout
+        return pn.Column(
+            self._menu,
+            pn.bind(self._active_tab, self._menu.param.active),
+            sizing_mode="stretch_width",
+        )
