@@ -817,7 +817,7 @@ class ModelViewer(Viewer):
             )
         else:
             source_md = f"# {model.source}"
-        heading = pn.pane.Markdown(source_md, margin=(0, 10))
+        heading = pmui.Typography(source_md, margin=(0, 10))
 
         # ----- Headline statistics --------------------------------------------
         # Each statistic is paired with a distinct Material design color so the
@@ -865,8 +865,10 @@ class ModelViewer(Viewer):
             )
 
         stats_card = pmui.Card(
-            self._stat_row(top_stats),
-            self._stat_row(bottom_stats),
+            objects=[
+                self._stat_row(top_stats),
+                self._stat_row(bottom_stats),
+            ],
             title="Statistics",
             collapsible=False,
             margin=(5, 10),
@@ -875,27 +877,30 @@ class ModelViewer(Viewer):
 
         # ----- Model details ---------------------------------------------------
         model_card = pmui.Card(
-            self._detail_list(
-                [
-                    ("Class", _class_link(model.model_class)),
-                    (
-                        "Model type",
-                        f"`{model.model_type}`" if model.model_type else "—",
-                    ),
-                    ("Multimodal", "Yes" if model.is_multimodal else "No"),
-                    (
-                        "Attention",
-                        f"`{model.attention_implementation}`"
-                        if model.attention_implementation
-                        else "—",
-                    ),
-                    ("Dtype", f"`{model.dtype}`"),
-                    (
-                        "Devices",
-                        ", ".join(f"`{device}`" for device in model.devices) or "—",
-                    ),
-                ]
-            ),
+            objects=[
+                self._detail_list(
+                    [
+                        ("Class", _class_link(model.model_class)),
+                        (
+                            "Model type",
+                            f"`{model.model_type}`" if model.model_type else "—",
+                        ),
+                        ("Multimodal", "Yes" if model.is_multimodal else "No"),
+                        (
+                            "Attention",
+                            f"`{model.attention_implementation}`"
+                            if model.attention_implementation
+                            else "—",
+                        ),
+                        ("Dtype", f"`{model.dtype}`"),
+                        (
+                            "Devices",
+                            ", ".join(f"`{device}`" for device in model.devices)
+                            or "—",
+                        ),
+                    ]
+                ),
+            ],
             title="Model",
             collapsible=False,
             margin=(5, 10),
@@ -914,16 +919,18 @@ class ModelViewer(Viewer):
         norm_lines = [f"- {_class_link(cls)}" for cls in model.norm_classes]
 
         architecture_card = pmui.Card(
-            pn.pane.Markdown(
-                "**Decoder layer classes**\n\n"
-                + ("\n".join(layer_lines) or "—")
-                + "\n\n**Attention classes**\n\n"
-                + ("\n".join(attention_lines) or "—")
-                + "\n\n**Normalization classes**\n\n"
-                + ("\n".join(norm_lines) or "—"),
-                margin=(0, 10),
-                styles={"font-size": "1rem"},
-            ),
+            objects=[
+                pmui.Typography(
+                    "**Decoder layer classes**\n\n"
+                    + ("\n".join(layer_lines) or "—")
+                    + "\n\n**Attention classes**\n\n"
+                    + ("\n".join(attention_lines) or "—")
+                    + "\n\n**Normalization classes**\n\n"
+                    + ("\n".join(norm_lines) or "—"),
+                    margin=(0, 10),
+                    styles={"font-size": "1rem"},
+                ),
+            ],
             title="Architecture",
             collapsible=False,
             margin=(5, 10),
@@ -952,26 +959,28 @@ class ModelViewer(Viewer):
         tokenizer = model.tokenizer
 
         info_card = pmui.Card(
-            self._detail_list(
-                [
-                    ("Class", _class_link(model.tokenizer_class)),
-                    ("Vocabulary size", _format_count(model.vocab_size)),
-                    (
-                        "Pad token",
-                        f"`{tokenizer.pad_token}`" if tokenizer.pad_token else "—",
-                    ),
-                    (
-                        "EOS token",
-                        f"`{tokenizer.eos_token}`" if tokenizer.eos_token else "—",
-                    ),
-                    (
-                        "BOS token",
-                        f"`{tokenizer.bos_token}`" if tokenizer.bos_token else "—",
-                    ),
-                    ("Padding side", f"`{tokenizer.padding_side}`"),
-                    ("Chat template", "Yes" if model.chat_template else "No"),
-                ]
-            ),
+            objects=[
+                self._detail_list(
+                    [
+                        ("Class", _class_link(model.tokenizer_class)),
+                        ("Vocabulary size", _format_count(model.vocab_size)),
+                        (
+                            "Pad token",
+                            f"`{tokenizer.pad_token}`" if tokenizer.pad_token else "—",
+                        ),
+                        (
+                            "EOS token",
+                            f"`{tokenizer.eos_token}`" if tokenizer.eos_token else "—",
+                        ),
+                        (
+                            "BOS token",
+                            f"`{tokenizer.bos_token}`" if tokenizer.bos_token else "—",
+                        ),
+                        ("Padding side", f"`{tokenizer.padding_side}`"),
+                        ("Chat template", "Yes" if model.chat_template else "No"),
+                    ]
+                ),
+            ],
             title="Tokenizer",
             collapsible=False,
             margin=(5, 10),
@@ -997,7 +1006,7 @@ class ModelViewer(Viewer):
         chat_template_editor.param.watch(_update_chat_template, "value")
 
         chat_template_card = pmui.Card(
-            chat_template_editor,
+            objects=[chat_template_editor],
             title="Chat template",
             collapsible=False,
             margin=(5, 10),
@@ -1071,8 +1080,7 @@ class ModelViewer(Viewer):
 
         return self._tab_container(
             pmui.Card(
-                scroller,
-                opener,
+                objects=[scroller, opener],
                 title="Architecture",
                 collapsible=False,
                 margin=(5, 10),
@@ -1105,7 +1113,7 @@ class ModelViewer(Viewer):
 
         return self._tab_container(
             pmui.Card(
-                editor,
+                objects=[editor],
                 title=f"Configuration ({type(config).__name__})",
                 collapsible=False,
                 margin=(5, 10),
@@ -1256,13 +1264,13 @@ class ModelViewer(Viewer):
         """
         items = [
             pn.Row(
-                pn.pane.Markdown(
+                pmui.Typography(
                     f"**{label}**",
                     margin=(0, 10, 0, 0),
                     width=180,
                     styles={"font-size": "1rem"},
                 ),
-                pn.pane.Markdown(
+                pmui.Typography(
                     value,
                     margin=0,
                     sizing_mode="stretch_width",
