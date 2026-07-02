@@ -1316,8 +1316,15 @@ class ModelViewer(Viewer):
             The renderable Panel layout for the model summary: a Material tab
             menu above the content of the currently selected tab.
         """
+        # Pin the overall height so the container doesn't collapse and re-expand
+        # while switching tabs (which caused a visible height "flash"). The
+        # value accommodates the tallest tab (the 700px editors plus the menu
+        # bar and padding); shorter tabs simply leave whitespace below. Vertical
+        # scrolling handles any content that exceeds this height.
         return pn.Column(
             self._menu,
             *self._tabs,
+            height=780,
+            scroll=True,
             sizing_mode="stretch_width",
         )
