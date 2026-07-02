@@ -14,6 +14,7 @@ dependencies = [
     "huggingface-hub~=1.21",
     "ipywidgets~=8.1",
     "panel~=1.9",
+    "panel-material-ui~=0.12",
     "torch",  # version deliberately unspecified
     "torchvision",  # version deliberately unspecified
     "transformers[kernels]~=5.12",

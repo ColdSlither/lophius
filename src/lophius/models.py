@@ -1,30 +1,132 @@
 # SPDX-License-Identifier: AGPL-3.0-or-later
 # Copyright (C) 2026  Philipp Emanuel Weidmann <pew@worldwidemann.com> + contributors
 
+import inspect
+import json
 import os
+import re
+import uuid
 from collections import Counter
 from contextlib import suppress
-from typing import Any, Iterable
+from typing import Any, Iterable, cast
 
 import panel as pn
+import panel_material_ui as pmui
 import torch
+import transformers
 from panel.viewable import Viewer
 from torch.nn import Module, ModuleList
-from transformers import (
+
+# These symbols are imported from their defining submodules rather than from the
+# top-level ``transformers`` package. At runtime ``transformers`` replaces itself
+# with a ``_LazyModule`` whose ``__getattr__`` is typed as ``Any``; importing
+# through it would taint every annotation with ``Unknown`` (e.g. resolving
+# ``PreTrainedModel`` as ``PreTrainedModel | Unknown``). Importing from the
+# submodules directly bypasses that fallback and yields precise types.
+from transformers.configuration_utils import PretrainedConfig
+from transformers.modeling_utils import PreTrainedModel
+from transformers.models.auto.modeling_auto import (
     AutoModelForCausalLM,
     AutoModelForImageTextToText,
-    AutoTokenizer,
-    PretrainedConfig,
-    PreTrainedModel,
-    PreTrainedTokenizerBase,
 )
+from transformers.models.auto.tokenization_auto import AutoTokenizer
+from transformers.tokenization_utils_base import PreTrainedTokenizerBase
 
 # Substrings used to heuristically classify modules by their role.
 _ATTENTION_NAME_HINTS: tuple[str, ...] = ("attention", "attn")
 _NORM_NAME_HINTS: tuple[str, ...] = ("norm", "layernorm", "rmsnorm")
+_EMBEDDING_NAME_HINTS: tuple[str, ...] = ("embed", "embedding", "rotary")
+_MLP_NAME_HINTS: tuple[str, ...] = (
+    "mlp",
+    "feedforward",
+    "ffn",
+    "gate",
+    "expert",
+    "moe",
+)
+_LINEAR_NAME_HINTS: tuple[str, ...] = ("linear",)
+_ACTIVATION_NAME_HINTS: tuple[str, ...] = (
+    "activation",
+    "relu",
+    "gelu",
+    "silu",
+    "swish",
+    "sigmoid",
+    "tanh",
+    "softmax",
+    "mish",
+)
+_CONVOLUTION_NAME_HINTS: tuple[str, ...] = ("conv",)
+_MODULE_LIST_NAME_HINTS: tuple[str, ...] = ("modulelist", "sequential")
+_LAYER_NAME_HINTS: tuple[str, ...] = ("layer", "block")
+_VISION_NAME_HINTS: tuple[str, ...] = ("vision", "visual", "image")
+_LANGUAGE_NAME_HINTS: tuple[str, ...] = ("language", "text", "causallm")
+
+# Mapping from a module role to a Material Icons name used to differentiate tree
+# nodes. Entries are ordered by priority: the first role whose hints match the
+# class name determines the node's icon.
+_ROLE_ICONS: tuple[tuple[tuple[str, ...], str], ...] = (
+    (_MODULE_LIST_NAME_HINTS, "format_list_numbered"),
+    (_VISION_NAME_HINTS, "visibility"),
+    (_LANGUAGE_NAME_HINTS, "translate"),
+    # Checked before attention/MLP/etc. so that container blocks such as
+    # ``PixtralAttentionLayer`` are classified as layers by their ``Layer``/
+    # ``Block`` suffix, not by the components they contain. Kept after norm so
+    # that ``LayerNorm`` remains a normalization module.
+    (_NORM_NAME_HINTS, "straighten"),
+    (_LAYER_NAME_HINTS, "layers"),
+    (_ATTENTION_NAME_HINTS, "hub"),
+    (_MLP_NAME_HINTS, "account_tree"),
+    (_EMBEDDING_NAME_HINTS, "grid_on"),
+    (_LINEAR_NAME_HINTS, "functions"),
+    (_ACTIVATION_NAME_HINTS, "trending_up"),
+    (_CONVOLUTION_NAME_HINTS, "align_vertical_center"),
+)
+
+# Icon used for modules that don't match any known role.
+_DEFAULT_ROLE_ICON = "widgets"
 
 
-def get_model_class(
+def _module_role_icon(cls: type) -> str:
+    """Return the Material Icons name for a module class based on its role.
+
+    The role is inferred heuristically from the class name (e.g. attention,
+    normalization, MLP, or embedding modules). Modules that don't match any
+    known role use a neutral default icon.
+
+    Args:
+        cls: The module class to classify.
+
+    Returns:
+        A Material Icons name.
+    """
+    lowered = cls.__name__.lower()
+    for hints, icon in _ROLE_ICONS:
+        if any(hint in lowered for hint in hints):
+            return icon
+    return _DEFAULT_ROLE_ICON
+
+
+def _has_vision_config(config: PretrainedConfig | dict[str, Any]) -> bool:
+    """Determine whether a configuration declares a vision sub-configuration.
+
+    Works uniformly on both a raw configuration dictionary (as returned by
+    :meth:`PretrainedConfig.get_config_dict`) and a live
+    :class:`~transformers.PretrainedConfig` object, so that the model-class
+    selection and the :attr:`Model.is_multimodal` property stay consistent.
+
+    Args:
+        config: A configuration dictionary or object.
+
+    Returns:
+        ``True`` if the configuration contains a ``vision_config``.
+    """
+    if isinstance(config, dict):
+        return "vision_config" in config
+    return hasattr(config, "vision_config")
+
+
+def _model_class(
     pretrained_model_name_or_path: str | os.PathLike[str],
 ) -> type[AutoModelForImageTextToText] | type[AutoModelForCausalLM]:
     """Determine the appropriate ``AutoModel`` class for a pretrained model.
@@ -40,9 +142,11 @@ def get_model_class(
         ``AutoModelForImageTextToText`` if the configuration contains a vision
         sub-configuration, otherwise ``AutoModelForCausalLM``.
     """
-    configs = PretrainedConfig.get_config_dict(pretrained_model_name_or_path)
+    # ``get_config_dict`` returns a ``(config_dict, unused_kwargs)`` tuple; only
+    # the config dictionary itself is relevant for detecting a vision component.
+    config_dict, _ = PretrainedConfig.get_config_dict(pretrained_model_name_or_path)
 
-    if any([("vision_config" in config) for config in configs]):
+    if _has_vision_config(config_dict):
         return AutoModelForImageTextToText
     else:
         return AutoModelForCausalLM
@@ -61,10 +165,12 @@ class Model:
     Attributes:
         model: The loaded Hugging Face model.
         tokenizer: The tokenizer associated with the model.
+        source: The identifier or path the model was loaded from.
     """
 
     model: PreTrainedModel
     tokenizer: PreTrainedTokenizerBase
+    source: str
 
     def __init__(
         self,
@@ -80,29 +186,92 @@ class Model:
             pretrained_model_name_or_path: A model identifier on the Hugging Face
                 Hub or a path to a local directory containing the model.
         """
-        self.model = get_model_class(pretrained_model_name_or_path).from_pretrained(
+        # Remember where the model came from (a Hub identifier or local path).
+        self.source = os.fspath(pretrained_model_name_or_path)
+
+        self.model = _model_class(pretrained_model_name_or_path).from_pretrained(
             pretrained_model_name_or_path,
             dtype="auto",
             device_map="auto",
         )
 
-        # TODO: Why does this assignment require suppressing a warning, but the same
-        #       assignment in Heretic doesn't? Ty unions "Unknown" to some imports.
-        self.tokenizer = AutoTokenizer.from_pretrained(pretrained_model_name_or_path)  # ty:ignore[invalid-assignment]
+        tokenizer = AutoTokenizer.from_pretrained(pretrained_model_name_or_path)
+        if tokenizer is None:
+            raise ValueError(
+                f"Could not load a tokenizer for '{pretrained_model_name_or_path}'."
+            )
+        self.tokenizer = tokenizer
 
-        # Fallback for tokenizers that don't declare a special pad token.
+        # Fallback for tokenizers that don't declare a special pad token: reuse
+        # the EOS token. If there is no EOS token either we can't construct a
+        # usable pad token, so fail loudly rather than leave padding silently
+        # broken.
         if self.tokenizer.pad_token is None:
+            if self.tokenizer.eos_token is None:
+                raise ValueError(
+                    f"The tokenizer for '{pretrained_model_name_or_path}' has "
+                    "neither a pad token nor an EOS token to fall back on."
+                )
             self.tokenizer.pad_token = self.tokenizer.eos_token
 
-        # CRITICAL: Always use left-padding for decoder-only models during generation.
-        #           Right-padding causes empty outputs because the model sees PAD tokens
-        #           after the prompt and thinks the sequence is complete.
+        # Always use left-padding during generation.
+        # Right-padding causes problems with batched inference because pad
+        # tokens follow the prompt for shorter prompts, which doesn't match
+        # the text structure the model was trained on.
         self.tokenizer.padding_side = "left"
 
     @property
     def config(self) -> PretrainedConfig:
         """The configuration object of the underlying model."""
         return self.model.config
+
+    @property
+    def text_config(self) -> PretrainedConfig:
+        """The configuration of the language (text) component of the model.
+
+        For multimodal models the top-level configuration is a composite that
+        nests the language model's configuration (which holds the attributes a
+        text-centric analysis cares about, such as ``num_attention_heads``)
+        under a sub-config, alongside e.g. a ``vision_config``. This property
+        resolves to that language sub-config, falling back to the top-level
+        configuration for text-only models.
+
+        Returns:
+            The configuration object describing the language model.
+        """
+        # ``get_text_config`` is the canonical way to obtain the text sub-config
+        # and correctly handles the various multimodal config layouts.
+        with suppress(Exception):
+            text_config = self.config.get_text_config()
+            if text_config is not None:
+                return text_config
+
+        return self.config
+
+    @property
+    def language_model(self) -> PreTrainedModel:
+        """The language (text) model within the overall model.
+
+        For multimodal models the decoder stack lives under a dedicated language
+        sub-model, separate from the vision tower. This property resolves to
+        that language model, falling back to the base model for text-only
+        models, so that text-centric statistics are computed over the correct
+        component.
+
+        Returns:
+            The :class:`~transformers.PreTrainedModel` representing the language
+            component.
+        """
+        # The language model is reached via dynamic submodule attribute lookup,
+        # which types as a plain ``Module``; cast to its real ``PreTrainedModel``
+        # type so callers get an accurate interface.
+
+        # Most multimodal models.
+        with suppress(Exception):
+            return cast(PreTrainedModel, self.model.model.language_model)
+
+        # Text-only models.
+        return cast(PreTrainedModel, self.model.model)
 
     @property
     def layers(self) -> ModuleList:
@@ -115,12 +284,9 @@ class Model:
         Returns:
             The ``ModuleList`` containing the model's decoder layers.
         """
-        # Most multimodal models.
-        with suppress(Exception):
-            return self.model.model.language_model.layers
-
-        # Text-only models.
-        return self.model.model.layers
+        # ``layers`` is reached via dynamic submodule attribute lookup, which
+        # types as ``Tensor | Module``; cast to its real ``ModuleList`` type.
+        return cast(ModuleList, self.language_model.layers)
 
     @property
     def num_layers(self) -> int:
@@ -256,7 +422,10 @@ class Model:
 
     @property
     def dtypes(self) -> dict[torch.dtype, int]:
-        """A count of parameters and buffers by their floating-point dtype.
+        """A count of parameters and buffers by their dtype.
+
+        All tensor dtypes are counted, including non-floating-point buffers such
+        as integer position-id or rotary-embedding index buffers.
 
         Returns:
             A dictionary mapping each :class:`torch.dtype` present in the model
@@ -272,7 +441,21 @@ class Model:
 
     @property
     def dtype(self) -> torch.dtype:
-        """The dtype most commonly used by the model's parameters."""
+        """The floating-point dtype most commonly used by the model's parameters.
+
+        Only the model's parameters (weights) are considered, so that integer
+        buffers cannot be reported as the model's dtype.
+        """
+        counter: Counter[torch.dtype] = Counter(
+            parameter.dtype
+            for parameter in self.model.parameters()
+            if parameter.is_floating_point()
+        )
+        most_common = counter.most_common(1)
+        if most_common:
+            return most_common[0][0]
+        # Fall back to the overall most common dtype if there are somehow no
+        # floating-point parameters.
         return next(iter(self.dtypes))
 
     @property
@@ -290,28 +473,73 @@ class Model:
 
     @property
     def hidden_size(self) -> int | None:
-        """The dimensionality of the model's hidden states, if declared."""
-        return getattr(self.config, "hidden_size", None)
+        """The dimensionality of the language model's hidden states, if declared."""
+        return getattr(self.text_config, "hidden_size", None)
 
     @property
     def num_attention_heads(self) -> int | None:
         """The number of attention heads per layer, if declared."""
-        return getattr(self.config, "num_attention_heads", None)
+        return getattr(self.text_config, "num_attention_heads", None)
 
     @property
     def num_key_value_heads(self) -> int | None:
         """The number of key/value heads per layer (for grouped-query attention)."""
-        return getattr(self.config, "num_key_value_heads", None)
+        return getattr(self.text_config, "num_key_value_heads", None)
+
+    @property
+    def intermediate_size(self) -> int | None:
+        """The dimensionality of the feed-forward (MLP) intermediate layer, if declared."""
+        return getattr(self.text_config, "intermediate_size", None)
+
+    @property
+    def head_dim(self) -> int | None:
+        """The dimensionality of each attention head.
+
+        Returns the explicitly declared ``head_dim`` if present, otherwise
+        derives it from the hidden size and number of attention heads when both
+        are available.
+
+        Returns:
+            The per-head dimensionality, or ``None`` if it cannot be determined.
+        """
+        head_dim = getattr(self.text_config, "head_dim", None)
+        if head_dim is not None:
+            return head_dim
+        if self.hidden_size and self.num_attention_heads:
+            return self.hidden_size // self.num_attention_heads
+        return None
 
     @property
     def max_position_embeddings(self) -> int | None:
         """The maximum context length supported by the model, if declared."""
-        return getattr(self.config, "max_position_embeddings", None)
+        return getattr(self.text_config, "max_position_embeddings", None)
 
     @property
     def is_multimodal(self) -> bool:
         """Whether the model declares a vision sub-configuration."""
-        return hasattr(self.config, "vision_config")
+        return _has_vision_config(self.config)
+
+    @property
+    def source_url(self) -> str | None:
+        """The Hugging Face Hub URL the model was loaded from, if applicable.
+
+        A source is considered a Hub repository identifier when it has the
+        ``namespace/name`` form and does not point at an existing local path.
+
+        Returns:
+            The URL of the model's page on the Hugging Face Hub, or ``None`` if
+            the model was loaded from a local path.
+        """
+        # Local paths take precedence over Hub identifiers.
+        if os.path.exists(self.source):
+            return None
+
+        # Hub identifiers have exactly one slash separating owner and repo.
+        parts = self.source.split("/")
+        if len(parts) == 2 and all(parts):
+            return f"https://huggingface.co/{self.source}"
+
+        return None
 
     @property
     def tokenizer_class(self) -> type[PreTrainedTokenizerBase]:
@@ -355,8 +583,134 @@ class Model:
         return ModelViewer(self)._repr_mimebundle_(include, exclude)
 
 
+# The Transformers repository on GitHub. Source links are pinned to the git tag
+# matching the installed version (e.g. ``v5.12.1``), so that they keep pointing
+# at the exact code being introspected even after upstream edits the files.
+_TRANSFORMERS_GITHUB_REPO = "https://github.com/huggingface/transformers"
+
+
+def _transformers_github_ref() -> tuple[str, bool]:
+    """Return the git ref to pin Transformers source links to.
+
+    Release versions map to their ``v``-prefixed tag (e.g. ``v5.12.1``).
+    Development builds report versions like ``5.12.0.dev0`` for which no such
+    tag exists, so those fall back to the ``main`` branch to avoid dead links.
+
+    Returns:
+        A ``(ref, is_pinned)`` tuple, where ``ref`` is a git tag or branch name
+        and ``is_pinned`` indicates whether ``ref`` is a version tag that
+        matches the installed code exactly. Line-number anchors are only
+        meaningful when pinned, since ``main`` drifts from the installed files.
+    """
+    version = transformers.__version__
+    # Anything beyond the ``major.minor.patch`` numbers (e.g. a ``.dev0`` or
+    # ``rc1`` suffix) indicates an unreleased build without a matching tag.
+    if re.fullmatch(r"\d+\.\d+(\.\d+)?", version):
+        return f"v{version}", True
+    return "main", False
+
+
+_TRANSFORMERS_GITHUB_REF, _TRANSFORMERS_GITHUB_REF_IS_PINNED = (
+    _transformers_github_ref()
+)
+
+
+def _github_source_url(cls: type) -> str | None:
+    """Build a link to the source file of a class in the Transformers repository.
+
+    The link is derived from the class's module path, which mirrors the
+    repository's directory layout (e.g. ``transformers.models.llama.modeling_llama``
+    maps to ``src/transformers/models/llama/modeling_llama.py``). It is pinned to
+    the git tag of the installed Transformers version so that the link remains
+    valid regardless of later changes on the ``main`` branch. When the defining
+    line number can be determined, a line anchor is appended.
+
+    Args:
+        cls: The class whose source file should be linked.
+
+    Returns:
+        A URL pointing to the class's source file on GitHub, or ``None`` if the
+        class is not part of the ``transformers`` package.
+    """
+    module = getattr(cls, "__module__", "") or ""
+    if not module.startswith("transformers"):
+        return None
+
+    path = "src/" + module.replace(".", "/") + ".py"
+    url = f"{_TRANSFORMERS_GITHUB_REPO}/blob/{_TRANSFORMERS_GITHUB_REF}/{path}"
+
+    # Only append a line anchor when linking to a version tag that matches the
+    # installed code. On ``main`` the line numbers would almost certainly be
+    # wrong, so the anchor is omitted and the link points at the file instead.
+    if _TRANSFORMERS_GITHUB_REF_IS_PINNED:
+        with suppress(Exception):
+            _, line_number = inspect.getsourcelines(cls)
+            url += f"#L{line_number}"
+
+    return url
+
+
+def _class_link(cls: type) -> str:
+    """Render a class name as Markdown, linking to its GitHub source if available.
+
+    Args:
+        cls: The class to render.
+
+    Returns:
+        A Markdown fragment containing the class name in code formatting,
+        hyperlinked to its source file when the class lives in ``transformers``.
+    """
+    name = cls.__name__
+    url = _github_source_url(cls)
+    if url is None:
+        return f"`{name}`"
+    return f"[`{name}`]({url})"
+
+
+def _format_count(value: int) -> str:
+    """Format an integer with thousands separators.
+
+    Args:
+        value: The integer to format.
+
+    Returns:
+        The integer rendered as a string with grouped thousands.
+    """
+    return f"{value:,}"
+
+
+# A selection of Material design primary (500) colors, used to give each
+# headline statistic its own distinct, recognizable hue.
+_MATERIAL_COLORS: dict[str, str] = {
+    "red": "#f44336",
+    "pink": "#e91e63",
+    "purple": "#9c27b0",
+    "deep_purple": "#673ab7",
+    "indigo": "#3f51b5",
+    "blue": "#2196f3",
+    "light_blue": "#03a9f4",
+    "cyan": "#00bcd4",
+    "teal": "#009688",
+    "green": "#4caf50",
+    "light_green": "#8bc34a",
+    "lime": "#afb42b",
+    "amber": "#ffc107",
+    "orange": "#ff9800",
+    "deep_orange": "#ff5722",
+    "brown": "#795548",
+    "blue_grey": "#607d8b",
+}
+
+
 class ModelViewer(Viewer):
-    """A Panel viewer that renders a summary of a :class:`Model`.
+    """A Panel viewer that renders a tabbed summary of a :class:`Model`.
+
+    The viewer exposes three tabs:
+
+    * **Model** -- basic information and statistics about the model and its
+      tokenizer, with links to the relevant Transformers source files.
+    * **Layers** -- a tree view of the model's modules and their subcomponents.
+    * **Config** -- an editable JSON view of the model configuration.
 
     Attributes:
         model: The model being displayed.
@@ -373,7 +727,489 @@ class ModelViewer(Viewer):
         """
         self.model = model
         super().__init__(**params)
-        self._layout = pn.pane.Markdown(f"## Model: `{model.model_class.__name__}`")
+        self._layout = pn.Tabs(
+            ("Model", self._build_model_tab()),
+            ("Tokenizer", self._build_tokenizer_tab()),
+            ("Architecture", self._build_architecture_tab()),
+            ("Config", self._build_config_tab()),
+            sizing_mode="stretch_width",
+        )
+
+    def _build_model_tab(self) -> pn.viewable.Viewable:
+        """Build the *Model* tab with general information and statistics.
+
+        The tab is organized into cards: a row of headline statistics rendered
+        with :class:`~panel.indicators.Number`, followed by cards holding the
+        textual details for the model and its architecture. All cards live in a
+        :class:`~panel.layout.FlexBox` so the layout reflows to fit the
+        available width.
+
+        Returns:
+            A Panel layout summarizing the model.
+        """
+        model = self.model
+
+        # ----- Source heading --------------------------------------------------
+        # Show where the model was loaded from, linking to the Hugging Face Hub
+        # repository when the source is a Hub identifier.
+        source_url = model.source_url
+        if source_url is not None:
+            source_md = f"# [{model.source}]({source_url})"
+        else:
+            source_md = f"# {model.source}"
+        heading = pn.pane.Markdown(source_md, margin=(0, 10))
+
+        # ----- Headline statistics --------------------------------------------
+        # Each statistic is paired with a distinct Material design color so the
+        # cards are easy to tell apart at a glance. They are split across two
+        # rows; items use a uniform width so the two rows are pairwise aligned,
+        # while the rows still reflow responsively on narrow screens.
+        top_stats: list[tuple[str, int, str]] = [
+            ("Parameters", model.num_parameters, _MATERIAL_COLORS["blue"]),
+            ("Layers", model.num_layers, _MATERIAL_COLORS["deep_purple"]),
+            ("Modules", model.num_modules, _MATERIAL_COLORS["indigo"]),
+        ]
+        if model.max_position_embeddings:
+            top_stats.append(
+                (
+                    "Context length",
+                    model.max_position_embeddings,
+                    _MATERIAL_COLORS["red"],
+                )
+            )
+        top_stats.append(("Vocabulary", model.vocab_size, _MATERIAL_COLORS["pink"]))
+        bottom_stats: list[tuple[str, int, str]] = []
+        if model.hidden_size:
+            bottom_stats.append(
+                ("Hidden size", model.hidden_size, _MATERIAL_COLORS["teal"])
+            )
+        if model.intermediate_size:
+            bottom_stats.append(
+                ("Intermediate size", model.intermediate_size, _MATERIAL_COLORS["cyan"])
+            )
+        if model.num_attention_heads:
+            bottom_stats.append(
+                (
+                    "Attention heads",
+                    model.num_attention_heads,
+                    _MATERIAL_COLORS["orange"],
+                )
+            )
+        if model.num_key_value_heads:
+            bottom_stats.append(
+                ("KV heads", model.num_key_value_heads, _MATERIAL_COLORS["amber"])
+            )
+        if model.head_dim:
+            bottom_stats.append(
+                ("Head dimension", model.head_dim, _MATERIAL_COLORS["deep_orange"])
+            )
+
+        stats_card = pn.Card(
+            self._stat_row(top_stats),
+            self._stat_row(bottom_stats),
+            title="Statistics",
+            collapsible=False,
+            margin=(5, 10),
+            sizing_mode="stretch_width",
+        )
+
+        # ----- Model details ---------------------------------------------------
+        model_card = pn.Card(
+            self._detail_list(
+                [
+                    ("Class", _class_link(model.model_class)),
+                    (
+                        "Model type",
+                        f"`{model.model_type}`" if model.model_type else "—",
+                    ),
+                    ("Multimodal", "Yes" if model.is_multimodal else "No"),
+                    (
+                        "Attention",
+                        f"`{model.attention_implementation}`"
+                        if model.attention_implementation
+                        else "—",
+                    ),
+                    ("Dtype", f"`{model.dtype}`"),
+                    (
+                        "Devices",
+                        ", ".join(f"`{device}`" for device in model.devices) or "—",
+                    ),
+                ]
+            ),
+            title="Model",
+            collapsible=False,
+            margin=(5, 10),
+            sizing_mode="stretch_width",
+        )
+
+        # ----- Architecture composition ---------------------------------------
+        layer_lines = [
+            f"- {_class_link(cls)} × {_format_count(count)}"
+            for cls, count in model.layer_classes.items()
+        ]
+        attention_lines = [
+            f"- {_class_link(cls)} × {_format_count(count)}"
+            for cls, count in model.attention_classes.items()
+        ]
+        norm_lines = [f"- {_class_link(cls)}" for cls in model.norm_classes]
+
+        architecture_card = pn.Card(
+            pn.pane.Markdown(
+                "**Decoder layer classes**\n\n"
+                + ("\n".join(layer_lines) or "—")
+                + "\n\n**Attention classes**\n\n"
+                + ("\n".join(attention_lines) or "—")
+                + "\n\n**Normalization classes**\n\n"
+                + ("\n".join(norm_lines) or "—"),
+                margin=(0, 10),
+                styles={"font-size": "1rem"},
+            ),
+            title="Architecture",
+            collapsible=False,
+            margin=(5, 10),
+            sizing_mode="stretch_width",
+        )
+
+        details = pn.Row(
+            model_card,
+            architecture_card,
+            sizing_mode="stretch_width",
+        )
+
+        return self._tab_container(heading, stats_card, details)
+
+    def _build_tokenizer_tab(self) -> pn.viewable.Viewable:
+        """Build the *Tokenizer* tab with tokenizer details and the chat template.
+
+        The tab shows the tokenizer's basic information alongside an editable
+        :class:`~panel.widgets.CodeEditor` containing the chat (prompt) template.
+        Edits are written back onto the live tokenizer.
+
+        Returns:
+            A Panel layout describing the tokenizer.
+        """
+        model = self.model
+        tokenizer = model.tokenizer
+
+        info_card = pn.Card(
+            self._detail_list(
+                [
+                    ("Class", _class_link(model.tokenizer_class)),
+                    ("Vocabulary size", _format_count(model.vocab_size)),
+                    (
+                        "Pad token",
+                        f"`{tokenizer.pad_token}`" if tokenizer.pad_token else "—",
+                    ),
+                    (
+                        "EOS token",
+                        f"`{tokenizer.eos_token}`" if tokenizer.eos_token else "—",
+                    ),
+                    (
+                        "BOS token",
+                        f"`{tokenizer.bos_token}`" if tokenizer.bos_token else "—",
+                    ),
+                    ("Padding side", f"`{tokenizer.padding_side}`"),
+                    ("Chat template", "Yes" if model.chat_template else "No"),
+                ]
+            ),
+            title="Tokenizer",
+            collapsible=False,
+            margin=(5, 10),
+            # Flex-grow 1 (vs. 2 for the template card) yields a 1/3 share when
+            # both cards fit on one line; the basis lets them wrap when narrow.
+            styles={"flex": "1 1 300px"},
+        )
+
+        # Ace has no dedicated Jinja mode; its Django template mode highlights
+        # the same `{{ ... }}` / `{% ... %}` syntax used by chat templates.
+        chat_template_editor = pn.widgets.CodeEditor(
+            value=model.chat_template or "",
+            language="django",
+            sizing_mode="stretch_width",
+            min_height=400,
+        )
+
+        def _update_chat_template(event: Any) -> None:
+            # Write the edited template back onto the live tokenizer.
+            with suppress(Exception):
+                tokenizer.chat_template = event.new or None
+
+        chat_template_editor.param.watch(_update_chat_template, "value")
+
+        chat_template_card = pn.Card(
+            chat_template_editor,
+            title="Chat template",
+            collapsible=False,
+            margin=(5, 10),
+            # Flex-grow 2 gives this card two thirds of the width on one line.
+            styles={"flex": "2 1 500px"},
+        )
+
+        return self._tab_container(
+            pn.FlexBox(
+                info_card,
+                chat_template_card,
+                flex_wrap="wrap",
+                justify_content="flex-start",
+                sizing_mode="stretch_width",
+            ),
+        )
+
+    def _build_architecture_tab(self) -> pn.viewable.Viewable:
+        """Build the *Architecture* tab with a tree view of the model's modules.
+
+        The module hierarchy is rendered with a :class:`panel_material_ui.Tree`,
+        a Material UI tree view that provides proper expand/collapse behavior.
+        Each node's label shows the submodule's attribute name and class, and
+        its secondary text shows the module's one-line ``extra_repr``. A
+        per-node button links to the class's source on GitHub.
+
+        Returns:
+            A Panel layout containing the module tree.
+        """
+        items = [self._module_tree_item(self.model.model)]
+
+        tree = pmui.Tree(
+            items=items,
+            level_indent=12,
+            multi_select=False,
+            sizing_mode="stretch_width",
+        )
+
+        # A hidden pane whose contents are swapped for a ``window.open`` script
+        # when a node's "source" action is clicked; rendering the script opens
+        # the corresponding source file in a new browser tab.
+        opener = pn.pane.HTML("", width=0, height=0, margin=0)
+
+        def _open_source(item: dict[str, Any]) -> None:
+            url = item.get("url")
+            if not url:
+                return
+            # A nonce guarantees the object changes (and the script re-runs)
+            # even when the same source is opened twice in a row.
+            nonce = uuid.uuid4()
+            # ``json.dumps`` produces a valid JS string literal (escaping quotes
+            # and backslashes) for the JS context. Additionally escape ``<`` as
+            # a unicode escape so the value can't terminate the enclosing
+            # ``<script>`` element (e.g. via a ``</script>`` sequence).
+            url_literal = json.dumps(url).replace("<", "\\u003c")
+            opener.object = (
+                f'<script>window.open({url_literal}, "_blank");</script>'
+                f"<!-- {nonce} -->"
+            )
+
+        tree.on_action("source", _open_source)  # ty:ignore[invalid-argument-type]
+
+        # Constrain the height and enable vertical scrolling; the tree otherwise
+        # expands to the full height needed to contain every node.
+        scroller = pn.Column(
+            tree,
+            height=700,
+            scroll=True,
+            sizing_mode="stretch_width",
+        )
+
+        return self._tab_container(
+            pn.Card(
+                scroller,
+                opener,
+                title="Architecture",
+                collapsible=False,
+                margin=(5, 10),
+                sizing_mode="stretch_width",
+            )
+        )
+
+    def _build_config_tab(self) -> pn.viewable.Viewable:
+        """Build the *Config* tab with an editable JSON view of the config.
+
+        Returns:
+            A Panel layout containing a :class:`~panel.widgets.JSONEditor`.
+        """
+        config = self.model.config
+        editor = pn.widgets.JSONEditor(
+            value=config.to_dict(),
+            mode="form",
+            menu=False,
+            sizing_mode="stretch_width",
+            height=700,
+        )
+
+        def _update_config(event: Any) -> None:
+            # Apply edits back onto the live configuration object.
+            for key, value in event.new.items():
+                with suppress(Exception):
+                    setattr(config, key, value)
+
+        editor.param.watch(_update_config, "value")
+
+        return self._tab_container(
+            pn.Card(
+                editor,
+                title=f"Configuration ({type(config).__name__})",
+                collapsible=False,
+                margin=(5, 10),
+                sizing_mode="stretch_width",
+            )
+        )
+
+    @staticmethod
+    def _stat_row(stats: Iterable[tuple[str, int, str]]) -> pn.viewable.Viewable:
+        """Render a row of headline statistics as colored number indicators.
+
+        Each indicator has a uniform fixed width, so that when two rows are
+        stacked the items line up pairwise. The row wraps responsively, so on
+        narrow screens items flow onto additional lines rather than being cut
+        off.
+
+        Args:
+            stats: An iterable of ``(label, value, color)`` triples.
+
+        Returns:
+            A wrapping :class:`~panel.layout.FlexBox` of
+            :class:`~panel.indicators.Number` indicators.
+        """
+        return pn.FlexBox(
+            *[
+                pn.indicators.Number(
+                    name=label,
+                    value=value,
+                    font_size="22pt",
+                    title_size="12pt",
+                    default_color=color,
+                    margin=(10, 10),
+                    # A uniform fixed width keeps the items of stacked rows
+                    # aligned with one another. Centered text keeps each value
+                    # and label centered within its box.
+                    width=180,
+                    styles={"text-align": "center"},
+                    # Render the exact value with thousands separators.
+                    format="{value:,}",
+                )
+                for label, value, color in stats
+            ],
+            flex_wrap="wrap",
+            # Distribute the fixed-width items across the full available width.
+            justify_content="space-between",
+            sizing_mode="stretch_width",
+        )
+
+    @staticmethod
+    def _tab_container(*objects: Any) -> pn.viewable.Viewable:
+        """Wrap a tab's contents in a consistently padded column.
+
+        All top-level cards are expected to use ``margin=(5, 10)``, so the
+        container adds a little extra space at the top to keep the contents from
+        squashing against the tab strip, while keeping the left edges aligned.
+
+        Args:
+            *objects: The Panel objects making up the tab's contents.
+
+        Returns:
+            A column laying out the contents with uniform padding.
+        """
+        return pn.Column(
+            *objects,
+            margin=(10, 0, 0, 0),
+            sizing_mode="stretch_width",
+        )
+
+    def _module_tree_item(
+        self, module: Module, name: str | None = None, qualified_name: str = ""
+    ) -> dict[str, Any]:
+        """Recursively build a :class:`panel_material_ui.Tree` item for a module.
+
+        Args:
+            module: The module to render.
+            name: The name under which the module appears in its parent, or
+                ``None`` for the root module.
+            qualified_name: The dotted path from the root to this module, used as
+                the item's stable unique id.
+
+        Returns:
+            A tree-item dictionary with a stable ``id`` (the module's qualified
+            path), a ``label`` (the module's name and class), optional
+            ``secondary`` text (its one-line ``extra_repr``), a ``source`` button
+            linking to GitHub, and nested ``items`` for its child modules.
+        """
+        module_class = type(module)
+        class_name = module_class.__name__
+        label = f"{name}: {class_name}" if name else class_name
+
+        # A unique id is essential: many modules (e.g. the repeated decoder or
+        # vision-encoder layers) are structurally identical, and without an id
+        # ``Tree`` identifies items by content, which collapses duplicates and
+        # breaks per-node state such as the initial expansion.
+        item: dict[str, Any] = {
+            "id": qualified_name or "<root>",
+            "label": label,
+            "icon": _module_role_icon(module_class),
+        }
+
+        # Show the module's one-line description as secondary text.
+        extra = ""
+        with suppress(Exception):
+            extra = module.extra_repr()
+        if extra:
+            item["secondary"] = extra
+
+        # Link the node to the class's source on GitHub via a button.
+        url = _github_source_url(module_class)
+        if url is not None:
+            item["url"] = url
+            item["buttons"] = [{"action": "source", "icon": "code", "label": "Source"}]
+
+        children = list(module.named_children())
+        if children:
+            item["items"] = [
+                self._module_tree_item(
+                    child,
+                    child_name,
+                    f"{qualified_name}.{child_name}" if qualified_name else child_name,
+                )
+                for child_name, child in children
+            ]
+            # Mark parent nodes as open so the whole tree is expanded initially.
+            # ``Tree`` derives its expanded paths from each item's ``open`` flag,
+            # which is more robust than passing precomputed paths.
+            item["open"] = True
+
+        return item
+
+    @staticmethod
+    def _detail_list(rows: Iterable[tuple[str, str]]) -> pn.viewable.Viewable:
+        """Render label/value pairs as a neatly aligned definition list.
+
+        Each row places a bold label on the left and its value (which may itself
+        contain Markdown, e.g. links) on the right, with the columns aligned via
+        a flex layout so the values line up regardless of label length.
+
+        Args:
+            rows: An iterable of ``(label, value)`` pairs.
+
+        Returns:
+            A Panel column containing one aligned row per pair.
+        """
+        items = [
+            pn.Row(
+                pn.pane.Markdown(
+                    f"**{label}**",
+                    margin=(0, 10, 0, 0),
+                    width=180,
+                    styles={"font-size": "1rem"},
+                ),
+                pn.pane.Markdown(
+                    value,
+                    margin=0,
+                    sizing_mode="stretch_width",
+                    styles={"font-size": "1rem"},
+                ),
+                sizing_mode="stretch_width",
+                margin=(2, 10),
+            )
+            for label, value in rows
+        ]
+        return pn.Column(*items, sizing_mode="stretch_width")
 
     def __panel__(self) -> pn.viewable.Viewable:
         """Return the Panel object used to render this viewer.
