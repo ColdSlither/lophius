@@ -6,3 +6,15 @@
 .MuiRichTreeView-root {
     max-width: none !important;
 }
+
+/*
+ * Disable the tab navigation animations: the sliding active-tab indicator and
+ * the click ripple. Both look sluggish here, so switch tabs instantly instead.
+ */
+.MuiTabs-indicator {
+    transition: none !important;
+}
+
+.MuiTouchRipple-root {
+    display: none !important;
+}
