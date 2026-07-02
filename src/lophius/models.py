@@ -636,6 +636,29 @@ _GITHUB_SOURCES: dict[str, tuple[str, str, bool, str]] = {
     ),
 }
 
+# Human-readable names for the packages linked in source buttons, used to tell
+# the two source repositories apart at a glance (e.g. "Source (PyTorch)").
+_PACKAGE_DISPLAY_NAMES: dict[str, str] = {
+    "transformers": "Transformers",
+    "torch": "PyTorch",
+}
+
+
+def _source_package(cls: type) -> str | None:
+    """Return the display name of the source package a class belongs to.
+
+    Args:
+        cls: The class whose defining package should be identified.
+
+    Returns:
+        The human-readable package name (e.g. ``"Transformers"`` or
+        ``"PyTorch"``), or ``None`` if the class does not belong to a package
+        with a known source repository.
+    """
+    module = getattr(cls, "__module__", "") or ""
+    top_level = module.split(".", 1)[0]
+    return _PACKAGE_DISPLAY_NAMES.get(top_level)
+
 
 def _github_source_url(cls: type) -> str | None:
     """Build a link to the source file of a class in its GitHub repository.
@@ -1181,11 +1204,15 @@ class ModelViewer(Viewer):
         if extra:
             item["secondary"] = extra
 
-        # Link the node to the class's source on GitHub via a button.
+        # Link the node to the class's source on GitHub via a button, labelled
+        # with the defining package so Transformers and PyTorch modules are easy
+        # to tell apart.
         url = _github_source_url(module_class)
         if url is not None:
             item["url"] = url
-            item["buttons"] = [{"action": "source", "icon": "code", "label": "Source"}]
+            package = _source_package(module_class)
+            label = f"Source ({package})" if package else "Source"
+            item["buttons"] = [{"action": "source", "icon": "code", "label": label}]
 
         children = list(module.named_children())
         if children:
