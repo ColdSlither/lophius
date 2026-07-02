@@ -864,7 +864,7 @@ class ModelViewer(Viewer):
                 ("Head dimension", model.head_dim, _MATERIAL_COLORS["deep_orange"])
             )
 
-        stats_card = pn.Card(
+        stats_card = pmui.Card(
             self._stat_row(top_stats),
             self._stat_row(bottom_stats),
             title="Statistics",
@@ -874,7 +874,7 @@ class ModelViewer(Viewer):
         )
 
         # ----- Model details ---------------------------------------------------
-        model_card = pn.Card(
+        model_card = pmui.Card(
             self._detail_list(
                 [
                     ("Class", _class_link(model.model_class)),
@@ -913,7 +913,7 @@ class ModelViewer(Viewer):
         ]
         norm_lines = [f"- {_class_link(cls)}" for cls in model.norm_classes]
 
-        architecture_card = pn.Card(
+        architecture_card = pmui.Card(
             pn.pane.Markdown(
                 "**Decoder layer classes**\n\n"
                 + ("\n".join(layer_lines) or "—")
@@ -951,7 +951,7 @@ class ModelViewer(Viewer):
         model = self.model
         tokenizer = model.tokenizer
 
-        info_card = pn.Card(
+        info_card = pmui.Card(
             self._detail_list(
                 [
                     ("Class", _class_link(model.tokenizer_class)),
@@ -996,7 +996,7 @@ class ModelViewer(Viewer):
 
         chat_template_editor.param.watch(_update_chat_template, "value")
 
-        chat_template_card = pn.Card(
+        chat_template_card = pmui.Card(
             chat_template_editor,
             title="Chat template",
             collapsible=False,
@@ -1070,7 +1070,7 @@ class ModelViewer(Viewer):
         )
 
         return self._tab_container(
-            pn.Card(
+            pmui.Card(
                 scroller,
                 opener,
                 title="Architecture",
@@ -1104,7 +1104,7 @@ class ModelViewer(Viewer):
         editor.param.watch(_update_config, "value")
 
         return self._tab_container(
-            pn.Card(
+            pmui.Card(
                 editor,
                 title=f"Configuration ({type(config).__name__})",
                 collapsible=False,
