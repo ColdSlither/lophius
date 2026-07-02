@@ -583,18 +583,22 @@ class Model:
         return ModelViewer(self)._repr_mimebundle_(include, exclude)
 
 
-# The Transformers repository on GitHub. Source links are pinned to the git tag
-# matching the installed version (e.g. ``v5.12.1``), so that they keep pointing
-# at the exact code being introspected even after upstream edits the files.
-_TRANSFORMERS_GITHUB_REPO = "https://github.com/huggingface/transformers"
-
-
-def _transformers_github_ref() -> tuple[str, bool]:
-    """Return the git ref to pin Transformers source links to.
+def _github_ref(version: str) -> tuple[str, bool]:
+    """Derive the git ref to pin source links to from a package version.
 
     Release versions map to their ``v``-prefixed tag (e.g. ``v5.12.1``).
     Development builds report versions like ``5.12.0.dev0`` for which no such
     tag exists, so those fall back to the ``main`` branch to avoid dead links.
+
+    A local version identifier (the PEP 440 ``+...`` suffix) is stripped before
+    matching and the plain release tag is used. In general such a suffix can
+    denote genuinely modified source (downstream patches, vendored fixes, ...),
+    but for the packages linked here it does not: PyTorch's ``+cu130``-style
+    suffix in e.g. ``2.12.1+cu130`` only records the build backend, so the
+    ``v2.12.1`` tag still matches the installed source.
+
+    Args:
+        version: A package version string (e.g. ``transformers.__version__``).
 
     Returns:
         A ``(ref, is_pinned)`` tuple, where ``ref`` is a git tag or branch name
@@ -602,47 +606,70 @@ def _transformers_github_ref() -> tuple[str, bool]:
         matches the installed code exactly. Line-number anchors are only
         meaningful when pinned, since ``main`` drifts from the installed files.
     """
-    version = transformers.__version__
+    # Drop the local version identifier (build metadata such as ``+cu130``); it
+    # doesn't correspond to a distinct source revision.
+    release = version.split("+", 1)[0]
     # Anything beyond the ``major.minor.patch`` numbers (e.g. a ``.dev0`` or
     # ``rc1`` suffix) indicates an unreleased build without a matching tag.
-    if re.fullmatch(r"\d+\.\d+(\.\d+)?", version):
-        return f"v{version}", True
+    if re.fullmatch(r"\d+\.\d+(\.\d+)?", release):
+        return f"v{release}", True
     return "main", False
 
 
-_TRANSFORMERS_GITHUB_REF, _TRANSFORMERS_GITHUB_REF_IS_PINNED = (
-    _transformers_github_ref()
-)
+# Source links for a package are pinned to the git tag matching its installed
+# version (e.g. ``v5.12.1``), so that they keep pointing at the exact code being
+# introspected even after upstream edits the files. Each entry maps a top-level
+# package name to the metadata needed to build a GitHub source URL for one of
+# its classes: the repository URL, the pinned ref (and whether it is an exact
+# version tag), and the in-repository path prefix that precedes the module path
+# (Transformers keeps its package under ``src/``; PyTorch does not).
+_GITHUB_SOURCES: dict[str, tuple[str, str, bool, str]] = {
+    "transformers": (
+        "https://github.com/huggingface/transformers",
+        *_github_ref(transformers.__version__),
+        "src/",
+    ),
+    "torch": (
+        "https://github.com/pytorch/pytorch",
+        *_github_ref(torch.__version__),
+        "",
+    ),
+}
 
 
 def _github_source_url(cls: type) -> str | None:
-    """Build a link to the source file of a class in the Transformers repository.
+    """Build a link to the source file of a class in its GitHub repository.
 
     The link is derived from the class's module path, which mirrors the
     repository's directory layout (e.g. ``transformers.models.llama.modeling_llama``
-    maps to ``src/transformers/models/llama/modeling_llama.py``). It is pinned to
-    the git tag of the installed Transformers version so that the link remains
-    valid regardless of later changes on the ``main`` branch. When the defining
-    line number can be determined, a line anchor is appended.
+    maps to ``src/transformers/models/llama/modeling_llama.py``, and
+    ``torch.nn.modules.linear`` maps to ``torch/nn/modules/linear.py``). It is
+    pinned to the git tag of the installed package version so that the link
+    remains valid regardless of later changes on the ``main`` branch. When the
+    defining line number can be determined, a line anchor is appended.
 
     Args:
         cls: The class whose source file should be linked.
 
     Returns:
         A URL pointing to the class's source file on GitHub, or ``None`` if the
-        class is not part of the ``transformers`` package.
+        class does not belong to a package with a known source repository (i.e.
+        ``transformers`` or ``torch``).
     """
     module = getattr(cls, "__module__", "") or ""
-    if not module.startswith("transformers"):
+    top_level = module.split(".", 1)[0]
+    source = _GITHUB_SOURCES.get(top_level)
+    if source is None:
         return None
+    repo, ref, ref_is_pinned, path_prefix = source
 
-    path = "src/" + module.replace(".", "/") + ".py"
-    url = f"{_TRANSFORMERS_GITHUB_REPO}/blob/{_TRANSFORMERS_GITHUB_REF}/{path}"
+    path = path_prefix + module.replace(".", "/") + ".py"
+    url = f"{repo}/blob/{ref}/{path}"
 
     # Only append a line anchor when linking to a version tag that matches the
     # installed code. On ``main`` the line numbers would almost certainly be
     # wrong, so the anchor is omitted and the link points at the file instead.
-    if _TRANSFORMERS_GITHUB_REF_IS_PINNED:
+    if ref_is_pinned:
         with suppress(Exception):
             _, line_number = inspect.getsourcelines(cls)
             url += f"#L{line_number}"
@@ -658,7 +685,8 @@ def _class_link(cls: type) -> str:
 
     Returns:
         A Markdown fragment containing the class name in code formatting,
-        hyperlinked to its source file when the class lives in ``transformers``.
+        hyperlinked to its source file when the class lives in ``transformers``
+        or ``torch``.
     """
     name = cls.__name__
     url = _github_source_url(cls)
