@@ -805,6 +805,17 @@ class ModelViewer(Viewer):
             sizing_mode="stretch_width",
         )
 
+        # Every tab's content is mounted at once; only the active tab is left
+        # visible. Rebuilding the content on each switch (e.g. via ``pn.bind``)
+        # would re-render and re-lay-out the whole tab, causing a visible
+        # half-second expand; toggling visibility keeps switching instant, as
+        # ``pn.Tabs`` does.
+        for index, tab in enumerate(self._tabs):
+            tab.visible = pn.bind(
+                lambda active, index=index: (active or 0) == index,
+                self._menu.param.active,
+            )
+
     def _build_model_tab(self) -> pn.viewable.Viewable:
         """Build the *Model* tab with general information and statistics.
 
@@ -1298,18 +1309,6 @@ class ModelViewer(Viewer):
         ]
         return pn.Column(*items, sizing_mode="stretch_width")
 
-    def _active_tab(self, active: int | None) -> pn.viewable.Viewable:
-        """Return the tab content for the currently selected menu item.
-
-        Args:
-            active: The index of the active menu item, or ``None`` before any
-                selection has been made.
-
-        Returns:
-            The content of the selected tab, defaulting to the first tab.
-        """
-        return self._tabs[active or 0]
-
     def __panel__(self) -> pn.viewable.Viewable:
         """Return the Panel object used to render this viewer.
 
@@ -1319,6 +1318,6 @@ class ModelViewer(Viewer):
         """
         return pn.Column(
             self._menu,
-            pn.bind(self._active_tab, self._menu.param.active),
+            *self._tabs,
             sizing_mode="stretch_width",
         )
