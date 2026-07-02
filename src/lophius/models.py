@@ -1104,15 +1104,7 @@ class ModelViewer(Viewer):
             sizing_mode="stretch_width",
         )
 
-        return self._tab_container(
-            pmui.Card(
-                objects=[scroller, opener],
-                title="Architecture",
-                collapsible=False,
-                margin=(5, 10),
-                sizing_mode="stretch_width",
-            )
-        )
+        return self._tab_container(scroller, opener)
 
     def _build_config_tab(self) -> pn.viewable.Viewable:
         """Build the *Config* tab with an editable JSON view of the config.
@@ -1137,15 +1129,7 @@ class ModelViewer(Viewer):
 
         editor.param.watch(_update_config, "value")
 
-        return self._tab_container(
-            pmui.Card(
-                objects=[editor],
-                title=f"Configuration ({type(config).__name__})",
-                collapsible=False,
-                margin=(5, 10),
-                sizing_mode="stretch_width",
-            )
-        )
+        return self._tab_container(editor)
 
     @staticmethod
     def _stat_row(stats: Iterable[tuple[str, int, str]]) -> pn.viewable.Viewable:
