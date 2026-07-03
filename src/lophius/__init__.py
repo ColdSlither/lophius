@@ -6,6 +6,7 @@ from pathlib import Path
 import panel as pn
 
 from .models import Model as Model
+from .models import _module_color_css
 
 _CSS_PATH = Path(__file__).parent / "styles.css"
 
@@ -21,3 +22,6 @@ def init():
     )
 
     pn.config.raw_css.append(_CSS_PATH.read_text())
+    # Append the module color-coding rules, which are generated from the role
+    # table and the shared Material palette so they stay in sync with them.
+    pn.config.raw_css.append(_module_color_css())

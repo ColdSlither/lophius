@@ -3,8 +3,40 @@
  * Copyright (C) 2026  Philipp Emanuel Weidmann <pew@worldwidemann.com> + contributors
  */
 
+/*
+ * Allow the tree to occupy the full width of the container.
+ */
 .MuiRichTreeView-root {
     max-width: none !important;
+}
+
+/*
+ * Module color-coding hack (see `_module_color_css` in models.py for the full
+ * explanation). The per-role rules that actually tint each node's icon and
+ * label are generated from Python and appended at init time; the static rules
+ * below only repair the collateral damage of the hack.
+ *
+ * Assigning a non-palette `module-<category>` value to a tree item's `color`
+ * attribute leaves the node's buttons (e.g. the "Source" button) without the
+ * palette-derived CSS variables the Material UI button styling expects, so
+ * they render broken. These rules restore those variables from the primary
+ * palette, decoupling the button appearance from the abused `color` value.
+ */
+.MuiRichTreeView-root button {
+    --variant-textColor: var(--mui-palette-primary-main);
+    --variant-outlinedColor: var(--mui-palette-primary-main);
+    --variant-outlinedBorder: rgba(var(--mui-palette-primary-mainChannel) / 0.5);
+    --variant-containedColor: var(--mui-palette-primary-contrastText);
+    --variant-containedBg: var(--mui-palette-primary-main);
+}
+
+@media (hover: hover) {
+    .MuiRichTreeView-root button:hover {
+        --variant-containedBg: var(--mui-palette-primary-dark);
+        --variant-textBg: rgba(var(--mui-palette-primary-mainChannel) / calc(var(--mui-palette-action-hoverOpacity)));
+        --variant-outlinedBorder: var(--mui-palette-primary-main);
+        --variant-outlinedBg: rgba(var(--mui-palette-primary-mainChannel) / calc(var(--mui-palette-action-hoverOpacity)));
+    }
 }
 
 /*

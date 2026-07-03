@@ -65,29 +65,33 @@ _LAYER_NAME_HINTS: tuple[str, ...] = ("layer", "block")
 _VISION_NAME_HINTS: tuple[str, ...] = ("vision", "visual", "image")
 _LANGUAGE_NAME_HINTS: tuple[str, ...] = ("language", "text", "causallm")
 
-# Mapping from a module role to a Material Icons name used to differentiate tree
-# nodes. Entries are ordered by priority: the first role whose hints match the
-# class name determines the node's icon.
-_ROLE_ICONS: tuple[tuple[tuple[str, ...], str], ...] = (
-    (_MODULE_LIST_NAME_HINTS, "format_list_numbered"),
-    (_VISION_NAME_HINTS, "visibility"),
-    (_LANGUAGE_NAME_HINTS, "translate"),
+# Ordered table classifying a module by its role. Each entry pairs a category
+# identifier with the name hints that select it, the Material Icons name shown
+# on its tree node, and the ``_MATERIAL_COLORS`` key used to color-code that
+# node in the Architecture tab. Entries are ordered by priority: the first
+# category whose hints match the class name determines the node's role.
+_MODULE_ROLES: tuple[tuple[str, tuple[str, ...], str, str], ...] = (
+    ("module_list", _MODULE_LIST_NAME_HINTS, "format_list_numbered", "blue_grey"),
+    ("vision", _VISION_NAME_HINTS, "visibility", "light_blue"),
+    ("language", _LANGUAGE_NAME_HINTS, "translate", "indigo"),
     # Checked before attention/MLP/etc. so that container blocks such as
     # ``PixtralAttentionLayer`` are classified as layers by their ``Layer``/
     # ``Block`` suffix, not by the components they contain. Kept after norm so
     # that ``LayerNorm`` remains a normalization module.
-    (_NORM_NAME_HINTS, "straighten"),
-    (_LAYER_NAME_HINTS, "layers"),
-    (_ATTENTION_NAME_HINTS, "hub"),
-    (_MLP_NAME_HINTS, "account_tree"),
-    (_EMBEDDING_NAME_HINTS, "grid_on"),
-    (_LINEAR_NAME_HINTS, "functions"),
-    (_ACTIVATION_NAME_HINTS, "trending_up"),
-    (_CONVOLUTION_NAME_HINTS, "align_vertical_center"),
+    ("norm", _NORM_NAME_HINTS, "straighten", "green"),
+    ("layer", _LAYER_NAME_HINTS, "layers", "deep_purple"),
+    ("attention", _ATTENTION_NAME_HINTS, "hub", "red"),
+    ("mlp", _MLP_NAME_HINTS, "account_tree", "orange"),
+    ("embedding", _EMBEDDING_NAME_HINTS, "grid_on", "pink"),
+    ("linear", _LINEAR_NAME_HINTS, "functions", "cyan"),
+    ("activation", _ACTIVATION_NAME_HINTS, "trending_up", "amber"),
+    ("convolution", _CONVOLUTION_NAME_HINTS, "align_vertical_center", "teal"),
 )
 
-# Icon used for modules that don't match any known role.
+# Category, icon, and color used for modules that don't match any known role.
+_DEFAULT_ROLE_CATEGORY = "other"
 _DEFAULT_ROLE_ICON = "widgets"
+_DEFAULT_ROLE_COLOR = "brown"
 
 
 def _module_role_icon(cls: type) -> str:
@@ -104,10 +108,31 @@ def _module_role_icon(cls: type) -> str:
         A Material Icons name.
     """
     lowered = cls.__name__.lower()
-    for hints, icon in _ROLE_ICONS:
+    for _category, hints, icon, _color in _MODULE_ROLES:
         if any(hint in lowered for hint in hints):
             return icon
     return _DEFAULT_ROLE_ICON
+
+
+def _module_role_category(cls: type) -> str:
+    """Return the role category identifier for a module class.
+
+    The category is inferred from the same priority-ordered heuristics as
+    :func:`_module_role_icon`, and is used to color-code the module's node in
+    the Architecture tab (see :func:`_module_color_css`). Modules that don't
+    match any known role fall back to :data:`_DEFAULT_ROLE_CATEGORY`.
+
+    Args:
+        cls: The module class to classify.
+
+    Returns:
+        A role category identifier (e.g. ``"attention"`` or ``"norm"``).
+    """
+    lowered = cls.__name__.lower()
+    for category, hints, _icon, _color in _MODULE_ROLES:
+        if any(hint in lowered for hint in hints):
+            return category
+    return _DEFAULT_ROLE_CATEGORY
 
 
 def _has_vision_config(config: PretrainedConfig | dict[str, Any]) -> bool:
@@ -849,6 +874,68 @@ _MATERIAL_COLORS: dict[str, str] = {
     "brown": "#795548",
     "blue_grey": "#607d8b",
 }
+
+
+# Prefix for the value assigned to a tree item's ``color`` attribute (which is
+# reflected to the ``data-color`` HTML attribute) when color-coding modules in
+# the Architecture tab. See :func:`_module_color_css` for the full mechanism.
+_MODULE_COLOR_PREFIX = "module-"
+
+
+def _module_color_value(category: str) -> str:
+    """Return the tree-item ``color`` value used to color-code a category.
+
+    Args:
+        category: A module role category (see :func:`_module_role_category`).
+
+    Returns:
+        The (prefixed) value to assign to the tree item's ``color`` attribute.
+    """
+    return f"{_MODULE_COLOR_PREFIX}{category}"
+
+
+def _module_color_css() -> str:
+    """Generate the CSS that color-codes Architecture-tab tree nodes by role.
+
+    ``pmui.Tree`` does not officially support arbitrary per-node colors, so this
+    relies on a deliberate hack. A tree item's ``color`` attribute is reflected
+    to a ``data-color`` HTML attribute on the node, which is normally used to
+    tint the *selection* state from a small predefined palette. By assigning a
+    non-palette value (``module-<category>``) to non-selectable nodes, that
+    ``data-color`` becomes a stable, per-role hook that carries no built-in
+    styling of its own, which this CSS then targets to color each node's icon
+    and label. (The broken button colors that the non-standard value would
+    otherwise cause are repaired by static rules in ``styles.css``.)
+
+    The rules are generated here, rather than hand-written in ``styles.css``, so
+    the node colors stay in lockstep with the role table (:data:`_MODULE_ROLES`)
+    and the shared Material palette (:data:`_MATERIAL_COLORS`).
+
+    Returns:
+        A CSS string with one color rule per module role category.
+    """
+    # Pair every role category with its palette color, including the fallback
+    # used for modules that match no known role.
+    category_colors = [
+        (category, color) for category, _hints, _icon, color in _MODULE_ROLES
+    ]
+    category_colors.append((_DEFAULT_ROLE_CATEGORY, _DEFAULT_ROLE_COLOR))
+
+    rules: list[str] = []
+    for category, color_key in category_colors:
+        color = _MATERIAL_COLORS[color_key]
+        selector = f'[data-color="{_module_color_value(category)}"]'
+        # Color the node's icon and its label text. The icon selector excludes
+        # icons inside the node's buttons (e.g. the "Source" button), whose
+        # colors are governed separately so the button keeps its own styling.
+        rules.append(
+            f".MuiRichTreeView-root {selector} "
+            f".material-icons:not(.MuiRichTreeView-root button *),\n"
+            f".MuiRichTreeView-root {selector} .MuiTypography-root {{\n"
+            f"    color: {color};\n"
+            f"}}"
+        )
+    return "\n\n".join(rules)
 
 
 def _apply_config_edits(config: PretrainedConfig, edits: dict[str, Any]) -> None:
@@ -1682,6 +1769,18 @@ class ModelViewer(Viewer):
             "id": qualified_name or "<root>",
             "label": label,
             "icon": _module_role_icon(module_class),
+            # Color-code the node by its role. ``pmui.Tree`` has no official
+            # per-node color support, so this abuses the ``color`` attribute:
+            # it is reflected to a ``data-color`` HTML attribute (normally used
+            # to tint the selection state from a fixed palette), and passing a
+            # non-palette ``module-<category>`` value turns it into a per-role
+            # styling hook that carries no built-in appearance of its own.
+            # ``_module_color_css`` (generated in ``init``) then colors the
+            # icon and label from it. Nodes are also made non-selectable: the
+            # tree is used purely for display here, and a non-palette color
+            # would otherwise break the selection highlight.
+            "color": _module_color_value(_module_role_category(module_class)),
+            "selectable": False,
         }
 
         # Show the module's one-line description as secondary text.
