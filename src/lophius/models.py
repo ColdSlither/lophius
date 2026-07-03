@@ -1,6 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-or-later
 # Copyright (C) 2026  Philipp Emanuel Weidmann <pew@worldwidemann.com> + contributors
 
+import copy
 import inspect
 import json
 import os
@@ -8,7 +9,7 @@ import re
 import uuid
 from collections import Counter
 from contextlib import suppress
-from typing import Any, Iterable, cast
+from typing import Any, Callable, Iterable, cast
 
 import pandas as pd
 import panel as pn
@@ -203,7 +204,15 @@ class Model:
                 f"Could not load a tokenizer for '{pretrained_model_name_or_path}'."
             )
         self.tokenizer = tokenizer
+        self._configure_tokenizer()
 
+    def _configure_tokenizer(self) -> None:
+        """Configure the tokenizer for decoder-only generation.
+
+        Ensures a pad token exists (falling back to the EOS token) and enables
+        left-padding. Shared by initial loading and tokenizer reloading so a
+        freshly rebuilt tokenizer is set up identically.
+        """
         # Fallback for tokenizers that don't declare a special pad token: reuse
         # the EOS token. If there is no EOS token either we can't construct a
         # usable pad token, so fail loudly rather than leave padding silently
@@ -211,8 +220,8 @@ class Model:
         if self.tokenizer.pad_token is None:
             if self.tokenizer.eos_token is None:
                 raise ValueError(
-                    f"The tokenizer for '{pretrained_model_name_or_path}' has "
-                    "neither a pad token nor an EOS token to fall back on."
+                    f"The tokenizer for '{self.source}' has neither a pad token "
+                    "nor an EOS token to fall back on."
                 )
             self.tokenizer.pad_token = self.tokenizer.eos_token
 
@@ -256,6 +265,29 @@ class Model:
             # as a different ``hidden_size`` actually take effect.
             ignore_mismatched_sizes=True,
         )
+
+    def reload_tokenizer(self) -> None:
+        """Rebuild the tokenizer from its source using the current config.
+
+        Like model options, most tokenizer options are consumed only when the
+        tokenizer is constructed, so editing the live :attr:`tokenizer_config`
+        has no effect on an already-instantiated tokenizer. This method
+        re-instantiates the tokenizer from :attr:`source`, passing the
+        (possibly edited) construction keyword arguments as overrides, so that
+        such options take effect. The rebuilt tokenizer is re-configured for
+        decoder-only generation exactly as on initial load.
+        """
+        # Capture the current (edited) construction kwargs before the tokenizer
+        # is superseded, and pass them as overrides so edits take effect. Any
+        # kwargs loaded from the source's tokenizer config are overridden by
+        # these, while unspecified ones keep their on-disk values.
+        overrides = dict(self.tokenizer_config)
+
+        tokenizer = AutoTokenizer.from_pretrained(self.source, **overrides)
+        if tokenizer is None:
+            raise ValueError(f"Could not load a tokenizer for '{self.source}'.")
+        self.tokenizer = tokenizer
+        self._configure_tokenizer()
 
     @property
     def config(self) -> PretrainedConfig:
@@ -584,6 +616,31 @@ class Model:
         return type(self.tokenizer)
 
     @property
+    def tokenizer_config(self) -> dict[str, Any]:
+        """The tokenizer's construction keyword arguments.
+
+        This is the tokenizer-side analogue of :attr:`config`: the keyword
+        arguments the tokenizer was instantiated with (its ``init_kwargs``),
+        which capture options such as ``model_max_length``,
+        ``clean_up_tokenization_spaces``, or special-token settings. It is the
+        configuration that :meth:`reload_tokenizer` re-applies.
+
+        Non-JSON-serializable values (chiefly ``AddedToken`` objects) are
+        converted to plain, serializable representations so the result can be
+        rendered and edited in a JSON view.
+
+        Returns:
+            A dictionary of the tokenizer's construction keyword arguments.
+        """
+        init_kwargs = getattr(self.tokenizer, "init_kwargs", None) or {}
+        # ``convert_added_tokens`` recursively turns ``AddedToken`` instances
+        # into JSON-serializable dictionaries (as used when saving a tokenizer),
+        # leaving all other values untouched.
+        return type(self.tokenizer).convert_added_tokens(
+            copy.deepcopy(init_kwargs), save=True
+        )
+
+    @property
     def chat_template(self) -> str | None:
         """The tokenizer's chat (prompt) template, if one is defined.
 
@@ -888,7 +945,7 @@ class _JSONEditor(pn.widgets.JSONEditor):
 class ModelViewer(Viewer):
     """A Panel viewer that renders a tabbed summary of a :class:`Model`.
 
-    The viewer exposes five tabs:
+    The viewer exposes six tabs:
 
     * **Model** -- basic information and statistics about the model, with links
       to the relevant Transformers and PyTorch source files.
@@ -898,6 +955,8 @@ class ModelViewer(Viewer):
     * **Tokenizer** -- tokenizer details and an editable chat template.
     * **Vocabulary** -- a read-only table of every token in the tokenizer's
       vocabulary and its per-token flags.
+    * **Tokenizer Config** -- an editable JSON view of the tokenizer's
+      construction configuration.
 
     Attributes:
         model: The model being displayed.
@@ -930,6 +989,7 @@ class ModelViewer(Viewer):
                 self._build_config_tab,
                 self._build_tokenizer_tab,
                 self._build_vocabulary_tab,
+                self._build_tokenizer_config_tab,
             )
         ]
 
@@ -940,6 +1000,7 @@ class ModelViewer(Viewer):
                 {"label": "Config", "icon": "tune"},
                 {"label": "Tokenizer", "icon": "abc"},
                 {"label": "Vocabulary", "icon": "menu_book"},
+                {"label": "Tokenizer Config", "icon": "tune"},
             ],
             active=0,
             color="primary",
@@ -957,32 +1018,30 @@ class ModelViewer(Viewer):
                 self._menu.param.active,
             )
 
-    # Indices of the tabs whose content is derived from the model and therefore
-    # has to be rebuilt after a reload; they line up with the order of
-    # ``self._tabs`` and the menu items.
-    _MODEL_TAB_INDEX = 0
-    _ARCHITECTURE_TAB_INDEX = 1
-    _CONFIG_TAB_INDEX = 2
-
     def _rebuild_dynamic_tabs(self) -> None:
         """Rebuild the tabs whose content reflects the (reloaded) model.
 
-        The *Model* and *Architecture* tabs summarize the loaded model's
-        statistics and module hierarchy, both of which can change when the
-        model is reloaded from an edited configuration. The *Config* tab's
-        editor likewise shows a snapshot of the configuration taken when it was
-        built, which can differ from the reloaded model's config (e.g. after
-        ``transformers`` normalizes values during reconstruction). All three
-        are rebuilt from scratch and swapped into their stable wrapper columns,
-        so the freshly displayed information matches the reloaded model. The
-        remaining tabs (tokenizer, vocabulary) are unaffected by a reload and
-        are left in place.
+        Every tab's content is a snapshot of the model or tokenizer taken when
+        it was built, so reloading either (from an edited configuration) can
+        make any tab stale: the *Model* and *Architecture* tabs reflect the
+        model's statistics and module hierarchy; the *Config* and *Tokenizer
+        Config* editors reflect the respective configurations (which
+        ``transformers`` may normalize during reconstruction); and the
+        *Tokenizer* and *Vocabulary* tabs reflect the tokenizer's tokens and
+        settings. Since a reload may originate from either side and rebuilding
+        is cheap, all tabs are rebuilt from scratch and swapped into their
+        stable wrapper columns so the displayed information stays consistent.
         """
-        self._tabs[self._MODEL_TAB_INDEX].objects = [self._build_model_tab()]
-        self._tabs[self._ARCHITECTURE_TAB_INDEX].objects = [
-            self._build_architecture_tab()
-        ]
-        self._tabs[self._CONFIG_TAB_INDEX].objects = [self._build_config_tab()]
+        builders = (
+            self._build_model_tab,
+            self._build_architecture_tab,
+            self._build_config_tab,
+            self._build_tokenizer_tab,
+            self._build_vocabulary_tab,
+            self._build_tokenizer_config_tab,
+        )
+        for tab, builder in zip(self._tabs, builders):
+            tab.objects = [builder()]
 
     def _build_model_tab(self) -> pn.viewable.Viewable:
         """Build the *Model* tab with general information and statistics.
@@ -1273,40 +1332,49 @@ class ModelViewer(Viewer):
 
         return self._tab_container(scroller, opener)
 
-    def _build_config_tab(self) -> pn.viewable.Viewable:
-        """Build the *Config* tab with an editable JSON view of the config.
+    def _build_editable_config_tab(
+        self,
+        value: dict[str, Any],
+        on_edit: Callable[[dict[str, Any]], None],
+        alert_text: str,
+        button_label: str,
+        reload: Callable[[], None],
+    ) -> pn.viewable.Viewable:
+        """Build a tab with an editable JSON config and a reload control.
+
+        This factors out the shared layout of the *Config* and *Tokenizer
+        Config* tabs: an editable :class:`~panel.widgets.JSONEditor`, a warning
+        that some edits require a reload, and a button that rebuilds the
+        relevant object from the edited configuration.
+
+        Args:
+            value: The configuration dictionary to display in the editor.
+            on_edit: Callback invoked with the editor's new value whenever it
+                changes, responsible for applying the edits to the live object.
+            alert_text: The warning message shown above the editor.
+            button_label: The label for the reload button.
+            reload: Callback that rebuilds the underlying object from the edited
+                configuration. It is run with the button in its loading state,
+                followed by a refresh of the model-derived tabs.
 
         Returns:
-            A Panel layout containing a :class:`~panel.widgets.JSONEditor`.
+            A Panel layout containing the reload controls and the JSON editor.
         """
         editor = _JSONEditor(
-            value=self.model.config.to_dict(),
+            value=value,
             mode="form",
             menu=False,
             sizing_mode="stretch_width",
             height=700,
         )
 
-        def _update_config(event: Any) -> None:
-            # Apply edits back onto the live configuration object. The config is
-            # looked up fresh on every edit rather than captured once: reloading
-            # the model replaces ``self.model`` (and ``transformers`` deep-copies
-            # the config during ``from_pretrained``), so a captured reference
-            # would go stale after the first reload and subsequent edits would
-            # be written to an orphaned config that ``reload`` never reads.
-            _apply_config_edits(self.model.config, event.new)
+        editor.param.watch(lambda event: on_edit(event.new), "value")
 
-        editor.param.watch(_update_config, "value")
-
-        # A prominent warning that many configuration options are only consumed
-        # when the model is constructed, so editing them here has no effect
-        # until the model is reloaded.
+        # A prominent warning that many options are only consumed when the
+        # underlying object is constructed, so editing them here has no effect
+        # until it is reloaded.
         alert = pmui.Alert(
-            object=(
-                "Some configuration changes only take effect after the model "
-                "is reloaded, since options such as dimensions and layer counts "
-                "are only applied when the model is constructed."
-            ),
+            object=alert_text,
             severity="warning",
             margin=(5, 10),
             # Opt out of the global ``stretch_width`` default: it would emit
@@ -1319,7 +1387,7 @@ class ModelViewer(Viewer):
         )
 
         reload_button = pmui.Button(
-            label="Reload model",
+            label=button_label,
             icon="refresh",
             button_type="primary",
             margin=(5, 10),
@@ -1329,19 +1397,19 @@ class ModelViewer(Viewer):
             styles={"flex": "0 0 auto"},
         )
 
-        def _reload_model(event: Any) -> None:
-            # Rebuild the model from the current (edited) configuration so that
-            # construction-time options take effect.
+        def _reload(event: Any) -> None:
+            # Rebuild the underlying object from the current (edited)
+            # configuration so that construction-time options take effect.
             reload_button.loading = True
             try:
-                self.model.reload()
-                # Refresh the tabs whose content is derived from the model's
-                # structure so they reflect the reloaded model.
+                reload()
+                # Refresh the tabs whose content is derived from the model so
+                # they reflect the reloaded state.
                 self._rebuild_dynamic_tabs()
             finally:
                 reload_button.loading = False
 
-        reload_button.on_click(_reload_model)
+        reload_button.on_click(_reload)
 
         controls = pn.FlexBox(
             alert,
@@ -1353,6 +1421,69 @@ class ModelViewer(Viewer):
         )
 
         return self._tab_container(controls, editor)
+
+    def _build_config_tab(self) -> pn.viewable.Viewable:
+        """Build the *Config* tab with an editable JSON view of the config.
+
+        Returns:
+            A Panel layout containing a :class:`~panel.widgets.JSONEditor`.
+        """
+
+        def _update_config(new: dict[str, Any]) -> None:
+            # Apply edits back onto the live configuration object. The config is
+            # looked up fresh on every edit rather than captured once: reloading
+            # the model replaces ``self.model`` (and ``transformers`` deep-copies
+            # the config during ``from_pretrained``), so a captured reference
+            # would go stale after the first reload and subsequent edits would
+            # be written to an orphaned config that ``reload`` never reads.
+            _apply_config_edits(self.model.config, new)
+
+        return self._build_editable_config_tab(
+            value=self.model.config.to_dict(),
+            on_edit=_update_config,
+            alert_text=(
+                "Some configuration changes only take effect after the model "
+                "is reloaded, since options such as dimensions and layer counts "
+                "are only applied when the model is constructed."
+            ),
+            button_label="Reload model",
+            reload=self.model.reload,
+        )
+
+    def _build_tokenizer_config_tab(self) -> pn.viewable.Viewable:
+        """Build the *Tokenizer Config* tab with an editable JSON view.
+
+        This is the tokenizer-side analogue of the *Config* tab: it exposes the
+        tokenizer's construction keyword arguments for editing and offers a
+        button that rebuilds the tokenizer from them.
+
+        Returns:
+            A Panel layout containing a :class:`~panel.widgets.JSONEditor`.
+        """
+
+        def _update_tokenizer_config(new: dict[str, Any]) -> None:
+            # Apply edits back onto the live tokenizer's construction kwargs.
+            # As with the model config, the tokenizer is looked up fresh on
+            # every edit: reloading the tokenizer replaces ``self.tokenizer``,
+            # so a captured reference would go stale after the first reload.
+            init_kwargs = getattr(self.model.tokenizer, "init_kwargs", None)
+            if init_kwargs is None:
+                return
+            for key, value in new.items():
+                with suppress(Exception):
+                    init_kwargs[key] = value
+
+        return self._build_editable_config_tab(
+            value=self.model.tokenizer_config,
+            on_edit=_update_tokenizer_config,
+            alert_text=(
+                "Some tokenizer configuration changes only take effect after "
+                "the tokenizer is reloaded, since many options are only applied "
+                "when the tokenizer is constructed."
+            ),
+            button_label="Reload tokenizer",
+            reload=self.model.reload_tokenizer,
+        )
 
     def _build_vocabulary_tab(self) -> pn.viewable.Viewable:
         """Build the *Vocabulary* tab with a read-only table of every token.
