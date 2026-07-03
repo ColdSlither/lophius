@@ -13,6 +13,7 @@ from typing import Any, Iterable, cast
 import pandas as pd
 import panel as pn
 import panel_material_ui as pmui
+import param
 import torch
 import transformers
 from panel.viewable import Viewer
@@ -220,6 +221,41 @@ class Model:
         # tokens follow the prompt for shorter prompts, which doesn't match
         # the text structure the model was trained on.
         self.tokenizer.padding_side = "left"
+
+    def reload(self) -> None:
+        """Rebuild the model from its source using the current configuration.
+
+        Many configuration options are consumed only once, when the model is
+        constructed, to determine the shapes of its weight tensors and other
+        structural properties. Editing the live :attr:`config` object therefore
+        has no effect on an already-instantiated model. This method
+        re-instantiates the model from :attr:`source`, passing the (possibly
+        edited) configuration object, so that such construction-time options
+        take effect.
+
+        Weights are reloaded from ``source`` and matched against the new
+        architecture; any tensors whose shapes no longer match the edited
+        configuration are freshly initialized rather than causing a load error,
+        so that dimensional changes are applied instead of rejected.
+
+        The tokenizer is left untouched, as it is unaffected by the model
+        configuration.
+        """
+        # Capture the current (edited) configuration before it is superseded;
+        # ``self.config`` reads through to ``self.model.config``, which is about
+        # to be replaced.
+        config = self.config
+
+        self.model = _model_class(self.source).from_pretrained(
+            self.source,
+            config=config,
+            dtype="auto",
+            device_map="auto",
+            # Reinitialize (rather than reject) any weights whose shapes no
+            # longer match after structural edits, so dimensional changes such
+            # as a different ``hidden_size`` actually take effect.
+            ignore_mismatched_sizes=True,
+        )
 
     @property
     def config(self) -> PretrainedConfig:
@@ -758,6 +794,97 @@ _MATERIAL_COLORS: dict[str, str] = {
 }
 
 
+def _apply_config_edits(config: PretrainedConfig, edits: dict[str, Any]) -> None:
+    """Apply edited values from the config editor back onto a live config.
+
+    The :class:`~panel.widgets.JSONEditor` serializes the configuration with
+    :meth:`PretrainedConfig.to_dict`, which renders nested sub-configurations
+    (e.g. ``vision_config`` or ``text_config``) as plain dictionaries. Writing
+    such a dictionary straight back with ``setattr`` would *replace* the live
+    :class:`~transformers.PretrainedConfig` sub-object with a bare ``dict``.
+    That breaks later code that expects a real config object -- most visibly on
+    reload, where ``transformers`` iterates ``config.sub_configs`` and assigns
+    ``sub_config.dtype = ...``, raising ``AttributeError`` on a ``dict``.
+
+    To avoid that, whenever the current attribute value is itself a
+    :class:`~transformers.PretrainedConfig` and the edited value is a
+    dictionary, the edit is applied *recursively* onto the existing sub-config
+    object rather than overwriting it. All other values are set directly.
+
+    Args:
+        config: The live configuration (or sub-configuration) object to update.
+        edits: A mapping of edited attribute names to their new values, as
+            produced by the JSON editor.
+    """
+    for key, value in edits.items():
+        current = getattr(config, key, None)
+        # Recurse into live sub-configs so they keep their type rather than
+        # being clobbered by a plain dict from the serialized editor value.
+        if isinstance(current, PretrainedConfig) and isinstance(value, dict):
+            _apply_config_edits(current, value)
+            continue
+        with suppress(Exception):
+            setattr(config, key, value)
+
+
+class _JSONEditor(pn.widgets.JSONEditor):
+    """A :class:`~panel.widgets.JSONEditor` that is usable for live editing.
+
+    This subclass works around two shortcomings of Panel's ``JSONEditor`` that
+    make in-place editing of a value (e.g. changing a config field) unreliable.
+
+    **1. Overly strict ``selection`` validation.** Panel declares ``selection``
+    as a list whose items must be strings. While a value is being edited
+    quickly, the bundled front-end editor briefly reports a selection
+    containing ``None`` (an in-between state as the edited node is re-created).
+    That transient update fails the item-type validation and raises a
+    ``TypeError`` before any watcher can react, aborting the edit; typing slowly
+    avoids the intermediate state and so appears to work. Overriding
+    ``selection`` with a non-item-typed list tolerates those momentary ``None``
+    entries. ``item_type=None`` must be passed *explicitly*: param inherits any
+    slot left unset on an overriding parameter from the same-named parameter on
+    the base class, so merely omitting ``item_type`` would silently re-inherit
+    the parent's ``item_type=str`` and leave the constraint (and the bug) in
+    place.
+
+    **2. Echo of front-end edits back to the front-end.** The editor reports
+    edits via a custom ``json_edit`` bokeh *event* (not a normal property
+    change), which Panel handles by assigning to ``value``. That assignment
+    propagates back out and pushes the ``data`` property to the front-end,
+    re-rendering the editor and clobbering input that hasn't been committed yet
+    -- so typing at anything above a crawl gets mangled. Panel already guards
+    against such boomerangs in ``_update_model``, but only for changes recorded
+    in ``self._events`` by the normal property-change path
+    (``_comm_change``/``_server_change``); a ``json_edit`` event bypasses that
+    registration, so the guard never fires. ``_process_event`` is overridden to
+    register the incoming value under its model property name (``data``, to
+    which ``value`` is renamed), exactly as the property path would, so the
+    existing boomerang detection recognizes the round-trip and drops the echo
+    instead of re-rendering the editor.
+    """
+
+    selection = param.List(
+        default=[],
+        item_type=None,
+        doc="""
+        Current selection. Overridden to explicitly drop the ``item_type=str``
+        constraint so a transient ``None`` reported by the front-end during
+        editing does not raise.""",
+    )
+
+    def _process_event(self, event: Any) -> None:
+        # Record the front-end-originated value so Panel's boomerang detection
+        # in ``_update_model`` drops the echo back to the editor. ``value`` is
+        # renamed to the ``data`` model property (see the base class's
+        # ``_rename``), and ``self._events`` is the same registry the normal
+        # property-change path populates; a custom ``json_edit`` event would
+        # otherwise bypass it, causing the edited field to be overwritten
+        # mid-typing.
+        if getattr(event, "event_name", None) == "json_edit":
+            self._events["data"] = event.data
+        super()._process_event(event)
+
+
 class ModelViewer(Viewer):
     """A Panel viewer that renders a tabbed summary of a :class:`Model`.
 
@@ -788,15 +915,22 @@ class ModelViewer(Viewer):
         self.model = model
         super().__init__(**params)
 
-        # The tab contents, in the same order as the menu items below. ``TabMenu``
-        # is a navigation widget that only reports the active index, so the
-        # matching content panel is swapped in separately (see ``__panel__``).
-        self._tabs: list[pn.viewable.Viewable] = [
-            self._build_model_tab(),
-            self._build_architecture_tab(),
-            self._build_config_tab(),
-            self._build_tokenizer_tab(),
-            self._build_vocabulary_tab(),
+        # Each tab is a stable wrapper column whose single child is the built
+        # tab content, in the same order as the menu items below. The wrappers
+        # are the objects mounted by ``__panel__``; keeping them stable lets a
+        # tab be rebuilt after a model reload by swapping the wrapper's child
+        # (see ``_rebuild_dynamic_tabs``) without having to re-render the whole
+        # viewer. ``TabMenu`` is a navigation widget that only reports the
+        # active index, so the matching wrapper is shown separately (below).
+        self._tabs: list[pn.Column] = [
+            pn.Column(builder(), sizing_mode="stretch_width")
+            for builder in (
+                self._build_model_tab,
+                self._build_architecture_tab,
+                self._build_config_tab,
+                self._build_tokenizer_tab,
+                self._build_vocabulary_tab,
+            )
         ]
 
         self._menu = pmui.TabMenu(
@@ -822,6 +956,33 @@ class ModelViewer(Viewer):
                 lambda active, index=index: (active or 0) == index,
                 self._menu.param.active,
             )
+
+    # Indices of the tabs whose content is derived from the model and therefore
+    # has to be rebuilt after a reload; they line up with the order of
+    # ``self._tabs`` and the menu items.
+    _MODEL_TAB_INDEX = 0
+    _ARCHITECTURE_TAB_INDEX = 1
+    _CONFIG_TAB_INDEX = 2
+
+    def _rebuild_dynamic_tabs(self) -> None:
+        """Rebuild the tabs whose content reflects the (reloaded) model.
+
+        The *Model* and *Architecture* tabs summarize the loaded model's
+        statistics and module hierarchy, both of which can change when the
+        model is reloaded from an edited configuration. The *Config* tab's
+        editor likewise shows a snapshot of the configuration taken when it was
+        built, which can differ from the reloaded model's config (e.g. after
+        ``transformers`` normalizes values during reconstruction). All three
+        are rebuilt from scratch and swapped into their stable wrapper columns,
+        so the freshly displayed information matches the reloaded model. The
+        remaining tabs (tokenizer, vocabulary) are unaffected by a reload and
+        are left in place.
+        """
+        self._tabs[self._MODEL_TAB_INDEX].objects = [self._build_model_tab()]
+        self._tabs[self._ARCHITECTURE_TAB_INDEX].objects = [
+            self._build_architecture_tab()
+        ]
+        self._tabs[self._CONFIG_TAB_INDEX].objects = [self._build_config_tab()]
 
     def _build_model_tab(self) -> pn.viewable.Viewable:
         """Build the *Model* tab with general information and statistics.
@@ -1118,9 +1279,8 @@ class ModelViewer(Viewer):
         Returns:
             A Panel layout containing a :class:`~panel.widgets.JSONEditor`.
         """
-        config = self.model.config
-        editor = pn.widgets.JSONEditor(
-            value=config.to_dict(),
+        editor = _JSONEditor(
+            value=self.model.config.to_dict(),
             mode="form",
             menu=False,
             sizing_mode="stretch_width",
@@ -1128,14 +1288,71 @@ class ModelViewer(Viewer):
         )
 
         def _update_config(event: Any) -> None:
-            # Apply edits back onto the live configuration object.
-            for key, value in event.new.items():
-                with suppress(Exception):
-                    setattr(config, key, value)
+            # Apply edits back onto the live configuration object. The config is
+            # looked up fresh on every edit rather than captured once: reloading
+            # the model replaces ``self.model`` (and ``transformers`` deep-copies
+            # the config during ``from_pretrained``), so a captured reference
+            # would go stale after the first reload and subsequent edits would
+            # be written to an orphaned config that ``reload`` never reads.
+            _apply_config_edits(self.model.config, event.new)
 
         editor.param.watch(_update_config, "value")
 
-        return self._tab_container(editor)
+        # A prominent warning that many configuration options are only consumed
+        # when the model is constructed, so editing them here has no effect
+        # until the model is reloaded.
+        alert = pmui.Alert(
+            object=(
+                "Some configuration changes only take effect after the model "
+                "is reloaded, since options such as dimensions and layer counts "
+                "are only applied when the model is constructed."
+            ),
+            severity="warning",
+            margin=(5, 10),
+            # Opt out of the global ``stretch_width`` default: it would emit
+            # ``width: 100%``, forcing the alert onto its own line and pushing
+            # the button below it. With a fixed sizing mode the ``flex`` style
+            # governs instead, letting the alert grow to fill the row while the
+            # button keeps its natural width beside it.
+            sizing_mode="fixed",
+            styles={"flex": "1 1 400px"},
+        )
+
+        reload_button = pmui.Button(
+            label="Reload model",
+            icon="refresh",
+            button_type="primary",
+            margin=(5, 10),
+            # As with the alert, avoid the global ``stretch_width`` default so
+            # the button sits beside the alert at its natural width.
+            sizing_mode="fixed",
+            styles={"flex": "0 0 auto"},
+        )
+
+        def _reload_model(event: Any) -> None:
+            # Rebuild the model from the current (edited) configuration so that
+            # construction-time options take effect.
+            reload_button.loading = True
+            try:
+                self.model.reload()
+                # Refresh the tabs whose content is derived from the model's
+                # structure so they reflect the reloaded model.
+                self._rebuild_dynamic_tabs()
+            finally:
+                reload_button.loading = False
+
+        reload_button.on_click(_reload_model)
+
+        controls = pn.FlexBox(
+            alert,
+            reload_button,
+            flex_wrap="wrap",
+            align_items="center",
+            justify_content="flex-start",
+            sizing_mode="stretch_width",
+        )
+
+        return self._tab_container(controls, editor)
 
     def _build_vocabulary_tab(self) -> pn.viewable.Viewable:
         """Build the *Vocabulary* tab with a read-only table of every token.
