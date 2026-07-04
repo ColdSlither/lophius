@@ -92,42 +92,86 @@ class Model:
         model: The loaded Hugging Face model.
         tokenizer: The tokenizer associated with the model.
         source: The identifier or path the model was loaded from.
+        model_kwargs: The keyword arguments passed to the model loader,
+            reapplied on every :meth:`reload`.
+        tokenizer_kwargs: The keyword arguments passed to the tokenizer loader,
+            reapplied on every :meth:`reload_tokenizer`.
     """
 
     model: PreTrainedModel
     tokenizer: PreTrainedTokenizerBase
     source: str
+    model_kwargs: dict[str, Any]
+    tokenizer_kwargs: dict[str, Any]
 
     def __init__(
         self,
         pretrained_model_name_or_path: str | os.PathLike[str],
+        model_kwargs: dict[str, Any] | None = None,
+        tokenizer_kwargs: dict[str, Any] | None = None,
     ) -> None:
         """Load a pretrained model and its tokenizer.
 
-        The model is loaded with automatic dtype selection and device placement.
-        The tokenizer is configured for decoder-only generation by ensuring a
-        pad token exists and enabling left-padding.
+        The model is loaded with automatic dtype selection and device placement,
+        unless ``dtype`` and/or ``device_map`` are provided explicitly via
+        ``model_kwargs``. The tokenizer is configured for decoder-only
+        generation by ensuring a pad token exists and enabling left-padding.
+
+        The supplied keyword arguments are remembered and reapplied whenever the
+        model or tokenizer is rebuilt (see :meth:`reload` and
+        :meth:`reload_tokenizer`), so any custom loading behavior is preserved
+        across reloads.
 
         Args:
             pretrained_model_name_or_path: A model identifier on the Hugging Face
                 Hub or a path to a local directory containing the model.
+            model_kwargs: Optional keyword arguments forwarded to the model's
+                ``from_pretrained``. Any keys given here override the defaults;
+                in particular, the automatic ``dtype``/``device_map`` selection
+                is only applied for keys not present here.
+            tokenizer_kwargs: Optional keyword arguments forwarded to the
+                tokenizer's ``from_pretrained``.
         """
         # Remember where the model came from (a Hub identifier or local path).
         self.source = os.fspath(pretrained_model_name_or_path)
 
+        # Preserve the caller-supplied kwargs so they can be reapplied on every
+        # reload. Copy them to decouple from the caller's dictionaries.
+        self.model_kwargs = dict(model_kwargs) if model_kwargs else {}
+        self.tokenizer_kwargs = dict(tokenizer_kwargs) if tokenizer_kwargs else {}
+
         self.model = _model_class(pretrained_model_name_or_path).from_pretrained(
             pretrained_model_name_or_path,
-            dtype="auto",
-            device_map="auto",
+            **self._model_load_kwargs(),
         )
 
-        tokenizer = AutoTokenizer.from_pretrained(pretrained_model_name_or_path)
+        tokenizer = AutoTokenizer.from_pretrained(
+            pretrained_model_name_or_path,
+            **self.tokenizer_kwargs,
+        )
         if tokenizer is None:
             raise ValueError(
                 f"Could not load a tokenizer for '{pretrained_model_name_or_path}'."
             )
         self.tokenizer = tokenizer
         self._configure_tokenizer()
+
+    def _model_load_kwargs(self) -> dict[str, Any]:
+        """Build the keyword arguments for loading the model.
+
+        Starts from the automatic ``dtype``/``device_map`` defaults and layers
+        the caller-supplied :attr:`model_kwargs` on top, so an explicitly
+        provided ``dtype`` or ``device_map`` wins over the ``"auto"`` default
+        while every other custom argument is preserved.
+
+        Returns:
+            The keyword arguments to pass to the model's ``from_pretrained``.
+        """
+        # Automatic dtype selection and device placement, used only for keys the
+        # caller did not override in ``model_kwargs``.
+        kwargs: dict[str, Any] = {"dtype": "auto", "device_map": "auto"}
+        kwargs.update(self.model_kwargs)
+        return kwargs
 
     def _configure_tokenizer(self) -> None:
         """Configure the tokenizer for decoder-only generation.
@@ -173,21 +217,20 @@ class Model:
         The tokenizer is left untouched, as it is unaffected by the model
         configuration.
         """
+        # Reapply the original loading kwargs (with the ``"auto"``
+        # dtype/device_map defaults) so custom behavior is preserved.
+        kwargs = self._model_load_kwargs()
         # Capture the current (edited) configuration before it is superseded;
         # ``self.config`` reads through to ``self.model.config``, which is about
-        # to be replaced.
-        config = self.config
+        # to be replaced. This reload-specific config always wins over any
+        # ``config`` the caller may have supplied in ``model_kwargs``.
+        kwargs["config"] = self.config
+        # Reinitialize (rather than reject) any weights whose shapes no longer
+        # match after structural edits, so dimensional changes such as a
+        # different ``hidden_size`` actually take effect.
+        kwargs["ignore_mismatched_sizes"] = True
 
-        self.model = _model_class(self.source).from_pretrained(
-            self.source,
-            config=config,
-            dtype="auto",
-            device_map="auto",
-            # Reinitialize (rather than reject) any weights whose shapes no
-            # longer match after structural edits, so dimensional changes such
-            # as a different ``hidden_size`` actually take effect.
-            ignore_mismatched_sizes=True,
-        )
+        self.model = _model_class(self.source).from_pretrained(self.source, **kwargs)
 
     def reload_tokenizer(self) -> None:
         """Rebuild the tokenizer from its source using the current config.
@@ -203,8 +246,11 @@ class Model:
         # Capture the current (edited) construction kwargs before the tokenizer
         # is superseded, and pass them as overrides so edits take effect. Any
         # kwargs loaded from the source's tokenizer config are overridden by
-        # these, while unspecified ones keep their on-disk values.
+        # these, while unspecified ones keep their on-disk values. The
+        # caller-supplied ``tokenizer_kwargs`` are layered on last so they are
+        # preserved across reloads and take precedence over the edited config.
         overrides = dict(self.tokenizer_config)
+        overrides.update(self.tokenizer_kwargs)
 
         tokenizer = AutoTokenizer.from_pretrained(self.source, **overrides)
         if tokenizer is None:
