@@ -6,7 +6,7 @@ from pathlib import Path
 import panel as pn
 
 from .models import Model as Model
-from .models import _module_color_css
+from .models_ui import _module_color_css
 
 _CSS_PATH = Path(__file__).parent / "styles.css"
 
