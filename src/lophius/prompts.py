@@ -26,10 +26,15 @@ class Prompts:
       stripping surrounding whitespace) becomes one prompt.
     * From a **Hugging Face dataset**, in which case the values of a chosen
       column across a chosen split become the prompts.
-    * From an **explicit list of strings**, which is used as-is.
+    * From an **explicit list**, either of plain strings or of
+      ``(prompt, active)`` tuples, which is used as-is.
 
     Which source is used is decided by the type and value of ``source``; see
     :meth:`__init__`.
+
+    Each prompt additionally carries an *active* flag. All prompts are active by
+    default. Iterating over the collection yields only the active prompts, and
+    the flags are preserved when the collection is sliced.
 
     Attributes:
         source: The identifier or path the prompts were loaded from, or ``None``
@@ -38,17 +43,18 @@ class Prompts:
             not loaded from a dataset.
         column: The dataset column the prompts were taken from, or ``None`` when
             not loaded from a dataset.
-        prompts: The loaded prompts.
     """
 
     source: str | None
     split: str | None
     column: str | None
-    prompts: list[str]
+    # Each prompt paired with its active flag, so a prompt and its flag can
+    # never fall out of sync.
+    _prompts: list[tuple[str, bool]]
 
     def __init__(
         self,
-        source: str | os.PathLike[str] | list[str],
+        source: str | os.PathLike[str] | list[str] | list[tuple[str, bool]],
         split: str = _DEFAULT_SPLIT,
         column: str = _DEFAULT_COLUMN,
     ) -> None:
@@ -56,8 +62,9 @@ class Prompts:
 
         The source is interpreted as follows:
 
-        * If ``source`` is a list of strings, it is used directly as the
-          prompts.
+        * If ``source`` is a list, it is used directly as the prompts. Its items
+          may be plain strings or ``(prompt, active)`` tuples; plain strings
+          default to active.
         * Otherwise, if ``source`` is a path to an existing local file, the
           prompts are the nonempty lines of that file (each stripped of
           surrounding whitespace).
@@ -65,9 +72,14 @@ class Prompts:
           and the prompts are read from the given ``column`` of the given
           ``split``.
 
+        Prompts loaded from a file or dataset, and those given as plain strings,
+        start out active; prompts given as ``(prompt, active)`` tuples use the
+        flag from the tuple.
+
         Args:
-            source: An explicit list of prompt strings, a path to a local text
-                file, or a Hugging Face dataset identifier on the Hub.
+            source: An explicit list of prompts (plain strings or
+                ``(prompt, active)`` tuples), a path to a local text file, or a
+                Hugging Face dataset identifier on the Hub.
             split: The dataset split to load. Only used when loading from a
                 dataset. Defaults to the first 100 rows of the training split.
             column: The dataset column to read prompts from. Only used when
@@ -79,9 +91,16 @@ class Prompts:
             self.source = None
             self.split = None
             self.column = None
-            # Copy to decouple from the caller's list, coercing each item to a
-            # string so the element type is unambiguous.
-            self.prompts = [str(prompt) for prompt in source]
+            # Items may be plain strings (active by default) or
+            # ``(prompt, active)`` tuples. Coerce each into a ``(str, bool)``
+            # pair so the element type is unambiguous.
+            self._prompts = []
+            for item in source:
+                if isinstance(item, tuple):
+                    prompt, active = item
+                else:
+                    prompt, active = item, True
+                self._prompts.append((str(prompt), bool(active)))
             return
 
         # Remember where the prompts came from (a local path or a dataset ID).
@@ -91,13 +110,16 @@ class Prompts:
             # Local file: split/column are meaningless, so record them as unset.
             self.split = None
             self.column = None
-            self.prompts = self._load_from_file(self.source)
+            texts = self._load_from_file(self.source)
         else:
             # Hugging Face dataset: keep the split and column used so they are
             # visible via the corresponding properties.
             self.split = split
             self.column = column
-            self.prompts = self._load_from_dataset(self.source, split, column)
+            texts = self._load_from_dataset(self.source, split, column)
+
+        # Every prompt loaded from a file or dataset starts out active.
+        self._prompts = [(text, True) for text in texts]
 
     @staticmethod
     def _load_from_file(path: str) -> list[str]:
@@ -179,13 +201,42 @@ class Prompts:
         return self.split is not None
 
     @property
+    def prompts(self) -> list[str]:
+        """All prompts, regardless of their active flag, in order."""
+        return [prompt for prompt, _active in self._prompts]
+
+    @property
+    def active_prompts(self) -> list[str]:
+        """The active prompts, in order."""
+        return [prompt for prompt, active in self._prompts if active]
+
+    @property
+    def inactive_prompts(self) -> list[str]:
+        """The inactive prompts, in order."""
+        return [prompt for prompt, active in self._prompts if not active]
+
+    @property
+    def flagged_prompts(self) -> list[tuple[str, bool]]:
+        """Each prompt paired with its active flag, in order.
+
+        Returns:
+            A list of ``(prompt, active)`` tuples, one per prompt.
+        """
+        return list(self._prompts)
+
+    @property
     def num_prompts(self) -> int:
-        """The number of loaded prompts."""
-        return len(self.prompts)
+        """The total number of prompts, regardless of their active flag."""
+        return len(self._prompts)
+
+    @property
+    def num_active_prompts(self) -> int:
+        """The number of active prompts."""
+        return sum(active for _prompt, active in self._prompts)
 
     def __len__(self) -> int:
-        """Return the number of loaded prompts."""
-        return len(self.prompts)
+        """Return the total number of prompts, regardless of their active flag."""
+        return len(self._prompts)
 
     @overload
     def __getitem__(self, index: int) -> str: ...
@@ -198,7 +249,7 @@ class Prompts:
 
         Indexing with a single integer returns the corresponding prompt string.
         Indexing with a slice returns a new :class:`Prompts` holding the
-        selected prompts.
+        selected prompts, preserving each prompt's active flag.
 
         Args:
             index: An integer index or a slice.
@@ -208,9 +259,12 @@ class Prompts:
             slice.
         """
         if isinstance(index, slice):
-            return Prompts(self.prompts[index])
-        return self.prompts[index]
+            # Reconstruct from the ``(prompt, active)`` pairs so the sliced
+            # prompts keep their active flags.
+            return Prompts(self._prompts[index])
+        prompt, _active = self._prompts[index]
+        return prompt
 
     def __iter__(self) -> Iterator[str]:
-        """Iterate over the loaded prompts."""
-        return iter(self.prompts)
+        """Iterate over the active prompts, in order."""
+        return iter(self.active_prompts)
