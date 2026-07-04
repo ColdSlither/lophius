@@ -7,6 +7,7 @@ import panel as pn
 
 from .models import Model as Model
 from .models_ui import _module_color_css
+from .prompts import Prompts as Prompts
 
 _CSS_PATH = Path(__file__).parent / "styles.css"
 
