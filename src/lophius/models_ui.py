@@ -1092,10 +1092,10 @@ class ModelViewer(Viewer):
             layout="fit_columns",
             # The vocabulary is presented for inspection only.
             disabled=True,
-            # Paginate locally so the (potentially very large) vocabulary stays
-            # responsive, and expose header filters for quick token lookup.
-            pagination="local",
-            page_size=100,
+            # No pagination: Tabulator's default virtual-DOM row renderer keeps
+            # even a very large vocabulary responsive by rendering only the rows
+            # in view, and the whole set scrolls within the fixed height below.
+            pagination=None,
             header_filters=header_filters,
             show_index=True,
             sizing_mode="stretch_width",

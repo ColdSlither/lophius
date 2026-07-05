@@ -4,8 +4,8 @@
 from __future__ import annotations
 
 import os
-from collections.abc import Iterator
-from typing import overload
+from collections.abc import Iterable, Iterator
+from typing import Any, overload
 
 from datasets import load_dataset
 
@@ -234,6 +234,30 @@ class Prompts:
         """The number of active prompts."""
         return sum(active for _prompt, active in self._prompts)
 
+    def set_active(self, index: int, active: bool) -> None:
+        """Set whether the prompt at ``index`` is active.
+
+        Args:
+            index: The position of the prompt whose flag should be changed.
+            active: The new active flag.
+        """
+        # Tuples are immutable, so replace the pair rather than mutating it,
+        # preserving the prompt string and updating only its flag.
+        prompt, _active = self._prompts[index]
+        self._prompts[index] = (prompt, bool(active))
+
+    def set_prompt(self, index: int, prompt: str) -> None:
+        """Set the text of the prompt at ``index``.
+
+        Args:
+            index: The position of the prompt whose text should be changed.
+            prompt: The new prompt text.
+        """
+        # Tuples are immutable, so replace the pair rather than mutating it,
+        # preserving the active flag and updating only the text.
+        _prompt, active = self._prompts[index]
+        self._prompts[index] = (str(prompt), active)
+
     def __len__(self) -> int:
         """Return the total number of prompts, regardless of their active flag."""
         return len(self._prompts)
@@ -268,3 +292,23 @@ class Prompts:
     def __iter__(self) -> Iterator[str]:
         """Iterate over the active prompts, in order."""
         return iter(self.active_prompts)
+
+    def _repr_mimebundle_(
+        self,
+        include: Iterable[str] | None = None,
+        exclude: Iterable[str] | None = None,
+    ) -> Any:
+        """Render a rich representation of the prompts for notebook environments.
+
+        Args:
+            include: MIME types to include in the bundle.
+            exclude: MIME types to exclude from the bundle.
+
+        Returns:
+            The MIME bundle produced by the associated :class:`PromptsViewer`.
+        """
+        # Imported lazily to break the circular import: ``prompts_ui`` imports
+        # ``Prompts`` from this module for its type annotations.
+        from .prompts_ui import PromptsViewer
+
+        return PromptsViewer(self)._repr_mimebundle_(include, exclude)
