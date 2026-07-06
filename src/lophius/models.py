@@ -650,3 +650,135 @@ class Model:
         from .models_ui import ModelViewer
 
         return ModelViewer(self)._repr_mimebundle_(include, exclude)
+
+
+# A single entry in the list accepted by :meth:`Models.__init__`. Each model may
+# be given as an already-constructed :class:`Model`, a bare
+# ``pretrained_model_name_or_path`` (a string or path), or a dictionary carrying
+# that path alongside optional per-model ``model_kwargs`` and
+# ``tokenizer_kwargs``.
+ModelSpec = (
+    Model | str | os.PathLike[str] | dict[str, str | os.PathLike[str] | dict[str, Any]]
+)
+
+
+class Models:
+    """A wrapper around multiple :class:`Model` objects.
+
+    A ``Models`` object holds a collection of models and exists to perform
+    actions on all of them at once. The models it wraps can be specified in a
+    mix of forms for convenience (see :meth:`__init__`): already-loaded
+    :class:`Model` instances are used as-is, while strings and dictionaries are
+    loaded into :class:`Model` instances on construction.
+
+    Attributes:
+        models: The wrapped models.
+    """
+
+    models: list[Model]
+
+    def __init__(
+        self,
+        models: list[ModelSpec],
+        model_kwargs: dict[str, Any] | None = None,
+        tokenizer_kwargs: dict[str, Any] | None = None,
+    ) -> None:
+        """Create a collection of models from a mixed list of specifications.
+
+        Each entry in ``models`` may be:
+
+        * A :class:`Model` instance, which is used as-is. Such an entry is
+          already loaded and carries its own keyword arguments, so the shared
+          ``model_kwargs``/``tokenizer_kwargs`` below do not apply to it.
+        * A ``pretrained_model_name_or_path`` (a string or path), which is
+          loaded into a :class:`Model` using the shared keyword arguments.
+        * A dictionary with a ``pretrained_model_name_or_path`` key and optional
+          ``model_kwargs`` and ``tokenizer_kwargs`` keys. The per-entry keyword
+          arguments are merged on top of the shared ones, so an entry can add to
+          or override the shared defaults.
+
+        Args:
+            models: The models to wrap, in any combination of the forms above.
+            model_kwargs: Optional keyword arguments applied to every entry that
+                is not already a :class:`Model`. For dictionary entries, these
+                are overridden by the entry's own ``model_kwargs``.
+            tokenizer_kwargs: Optional keyword arguments applied to every entry
+                that is not already a :class:`Model`. For dictionary entries,
+                these are overridden by the entry's own ``tokenizer_kwargs``.
+
+        Raises:
+            TypeError: If an entry is not a :class:`Model`, string, path, or
+                dictionary, or if a dictionary entry's
+                ``pretrained_model_name_or_path`` is not a string or path or its
+                ``model_kwargs``/``tokenizer_kwargs`` are not dictionaries.
+            ValueError: If a dictionary entry lacks a
+                ``pretrained_model_name_or_path`` key.
+        """
+        # Shared defaults applied to every non-``Model`` entry. Copied so the
+        # caller's dictionaries are not retained or mutated.
+        shared_model_kwargs = dict(model_kwargs) if model_kwargs else {}
+        shared_tokenizer_kwargs = dict(tokenizer_kwargs) if tokenizer_kwargs else {}
+
+        self.models = []
+        for spec in models:
+            if isinstance(spec, Model):
+                # Already loaded and self-contained; the shared kwargs don't
+                # apply.
+                self.models.append(spec)
+                continue
+
+            if isinstance(spec, (str, os.PathLike)):
+                # ``isinstance`` leaves a ``dict & PathLike`` intersection in
+                # the union, so cast back to the validated type.
+                path: str | os.PathLike[str] = cast(str | os.PathLike[str], spec)
+                entry_model_kwargs: dict[str, Any] = {}
+                entry_tokenizer_kwargs: dict[str, Any] = {}
+            elif isinstance(spec, dict):
+                if "pretrained_model_name_or_path" not in spec:
+                    raise ValueError(
+                        "A dictionary model specification must contain a "
+                        "'pretrained_model_name_or_path' key."
+                    )
+                # Validate the value shapes, which also narrows the union
+                # ``str | dict[str, Any]`` dict-value type to the concrete types
+                # each key requires.
+                raw_path = spec["pretrained_model_name_or_path"]
+                if not isinstance(raw_path, (str, os.PathLike)):
+                    raise TypeError(
+                        "'pretrained_model_name_or_path' must be a string or "
+                        f"path, not {type(raw_path).__name__}."
+                    )
+                # ``isinstance`` leaves a ``dict & PathLike`` intersection in
+                # the union, so cast back to the validated type.
+                path = cast(str | os.PathLike[str], raw_path)
+                raw_model_kwargs = spec.get("model_kwargs") or {}
+                raw_tokenizer_kwargs = spec.get("tokenizer_kwargs") or {}
+                if not isinstance(raw_model_kwargs, dict) or not isinstance(
+                    raw_tokenizer_kwargs, dict
+                ):
+                    raise TypeError(
+                        "'model_kwargs' and 'tokenizer_kwargs' must be dictionaries."
+                    )
+                # ``isinstance`` narrows to ``dict[Unknown, Unknown]`` rather
+                # than the ``dict[str, Any]`` union member, so cast back to the
+                # validated type for the merge below.
+                entry_model_kwargs = cast(dict[str, Any], raw_model_kwargs)
+                entry_tokenizer_kwargs = cast(dict[str, Any], raw_tokenizer_kwargs)
+            else:
+                raise TypeError(
+                    "Each model specification must be a Model, a string, a "
+                    f"path, or a dictionary, not {type(spec).__name__}."
+                )
+
+            # Merge the per-entry kwargs on top of the shared ones so the entry
+            # can override the shared defaults key by key.
+            self.models.append(
+                Model(
+                    path,
+                    model_kwargs={**shared_model_kwargs, **entry_model_kwargs},
+                    tokenizer_kwargs={
+                        **shared_tokenizer_kwargs,
+                        **entry_tokenizer_kwargs,
+                    },
+                )
+            )
