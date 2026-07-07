@@ -711,9 +711,13 @@ class Models:
                 dictionary, or if a dictionary entry's
                 ``pretrained_model_name_or_path`` is not a string or path or its
                 ``model_kwargs``/``tokenizer_kwargs`` are not dictionaries.
-            ValueError: If a dictionary entry lacks a
+            ValueError: If ``models`` is empty, or if a dictionary entry lacks a
                 ``pretrained_model_name_or_path`` key.
         """
+        # A ``Models`` collection is meaningless without any models to act on.
+        if not models:
+            raise ValueError("'models' must contain at least one model.")
+
         # Shared defaults applied to every non-``Model`` entry. Copied so the
         # caller's dictionaries are not retained or mutated.
         shared_model_kwargs = dict(model_kwargs) if model_kwargs else {}
@@ -782,3 +786,23 @@ class Models:
                     },
                 )
             )
+
+    def _repr_mimebundle_(
+        self,
+        include: Iterable[str] | None = None,
+        exclude: Iterable[str] | None = None,
+    ) -> Any:
+        """Render a rich representation of the models for notebook environments.
+
+        Args:
+            include: MIME types to include in the bundle.
+            exclude: MIME types to exclude from the bundle.
+
+        Returns:
+            The MIME bundle produced by the associated :class:`ModelsViewer`.
+        """
+        # Imported lazily to break the circular import: ``models_ui`` imports
+        # ``Models`` from this module for its type annotations.
+        from .models_ui import ModelsViewer
+
+        return ModelsViewer(self)._repr_mimebundle_(include, exclude)

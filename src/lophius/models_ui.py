@@ -7,6 +7,7 @@ import inspect
 import json
 import re
 import uuid
+from collections import Counter
 from contextlib import suppress
 from typing import Any, Callable, Iterable
 
@@ -26,7 +27,7 @@ from torch.nn import Module
 # submodule directly bypasses that fallback and yields precise types.
 from transformers.configuration_utils import PretrainedConfig
 
-from .models import _ATTENTION_NAME_HINTS, _NORM_NAME_HINTS, Model
+from .models import _ATTENTION_NAME_HINTS, _NORM_NAME_HINTS, Model, Models
 
 # Substrings used to heuristically classify modules by their role in the UI.
 # ``_ATTENTION_NAME_HINTS`` and ``_NORM_NAME_HINTS`` are shared with (and
@@ -1295,5 +1296,87 @@ class ModelViewer(Viewer):
             *self._tabs,
             height=830,
             scroll=True,
+            sizing_mode="stretch_width",
+        )
+
+
+class ModelsViewer(Viewer):
+    """A Panel viewer that renders a :class:`Models` collection.
+
+    The viewer shows a :class:`panel_material_ui.Select` above a
+    :class:`ModelViewer`. The select switches between the wrapped models, and
+    the ``ModelViewer`` below it displays whichever model is currently selected.
+
+    Attributes:
+        models: The model collection being displayed.
+    """
+
+    models: Models
+
+    def __init__(self, models: Models, **params: Any) -> None:
+        """Initialize the viewer.
+
+        Args:
+            models: The model collection to display.
+            **params: Additional parameters forwarded to the Panel ``Viewer``.
+        """
+        self.models = models
+        super().__init__(**params)
+
+        # Build a distinct display label for each model, mapping it to a
+        # persistent ``ModelViewer`` for that model. Several models can share
+        # the same ``source`` (e.g. the same checkpoint loaded twice with
+        # different kwargs), so duplicate labels are disambiguated with a
+        # positional suffix to keep the select's options -- and thus its
+        # selection -- unambiguous. The viewers are created once and reused, so
+        # per-model UI state (active tab, unsaved config edits, and any reloads,
+        # which a ``ModelViewer`` applies to its own model and reflects in its
+        # own tabs) persists across switching.
+        self._viewers: dict[str, ModelViewer] = {}
+        label_counts: Counter[str] = Counter(model.source for model in models.models)
+        seen: Counter[str] = Counter()
+        for model in models.models:
+            label = model.source
+            if label_counts[label] > 1:
+                seen[label] += 1
+                label = f"{label} ({seen[label]})"
+            self._viewers[label] = ModelViewer(model)
+
+        # A stable wrapper column whose single child is the ``ModelViewer`` for
+        # the selected model. Switching the select swaps in the cached viewer
+        # (see ``_update_model``) rather than rebuilding it.
+        self._viewer_container = pn.Column(sizing_mode="stretch_width")
+
+        self._select = pmui.Select(
+            options=list(self._viewers),
+            value=next(iter(self._viewers)),
+            label="Model",
+            margin=(5, 10),
+            sizing_mode="stretch_width",
+        )
+        self._select.param.watch(lambda event: self._update_model(event.new), "value")
+
+        # Show the initially selected model.
+        self._update_model(self._select.value)
+
+    def _update_model(self, label: str) -> None:
+        """Display the model identified by ``label``.
+
+        Args:
+            label: The select label of the model to display.
+        """
+        # Show the model's cached, persistent ``ModelViewer``.
+        self._viewer_container.objects = [self._viewers[label]]
+
+    def __panel__(self) -> pn.viewable.Viewable:
+        """Return the Panel object used to render this viewer.
+
+        Returns:
+            The renderable Panel layout: a model selector above the
+            :class:`ModelViewer` for the currently selected model.
+        """
+        return pn.Column(
+            self._select,
+            self._viewer_container,
             sizing_mode="stretch_width",
         )
