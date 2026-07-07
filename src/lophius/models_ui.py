@@ -57,6 +57,13 @@ _CONVOLUTION_NAME_HINTS: tuple[str, ...] = ("conv",)
 _MODULE_LIST_NAME_HINTS: tuple[str, ...] = ("modulelist", "sequential")
 _LAYER_NAME_HINTS: tuple[str, ...] = ("layer", "block")
 _VISION_NAME_HINTS: tuple[str, ...] = ("vision", "visual", "image")
+_AUDIO_NAME_HINTS: tuple[str, ...] = (
+    "audio",
+    "speech",
+    "sound",
+    "acoustic",
+    "spectrogram",
+)
 _LANGUAGE_NAME_HINTS: tuple[str, ...] = ("language", "text", "causallm")
 
 # Ordered table classifying a module by its role. Each entry pairs a category
@@ -66,8 +73,6 @@ _LANGUAGE_NAME_HINTS: tuple[str, ...] = ("language", "text", "causallm")
 # category whose hints match the class name determines the node's role.
 _MODULE_ROLES: tuple[tuple[str, tuple[str, ...], str, str], ...] = (
     ("module_list", _MODULE_LIST_NAME_HINTS, "format_list_numbered", "blue_grey"),
-    ("vision", _VISION_NAME_HINTS, "visibility", "light_blue"),
-    ("language", _LANGUAGE_NAME_HINTS, "translate", "indigo"),
     # Checked before attention/MLP/etc. so that container blocks such as
     # ``PixtralAttentionLayer`` are classified as layers by their ``Layer``/
     # ``Block`` suffix, not by the components they contain. Kept after norm so
@@ -80,6 +85,16 @@ _MODULE_ROLES: tuple[tuple[str, tuple[str, ...], str, str], ...] = (
     ("linear", _LINEAR_NAME_HINTS, "functions", "cyan"),
     ("activation", _ACTIVATION_NAME_HINTS, "trending_up", "amber"),
     ("convolution", _CONVOLUTION_NAME_HINTS, "align_vertical_center", "teal"),
+    # Modality categories are matched last, as a fallback. A module whose name
+    # mentions a modality (e.g. ``Gemma3VisionEncoderLayer`` or
+    # ``WhisperAudioEncoderLayer``) should still be classified by its more
+    # specific structural role -- layer, attention, MLP, ... -- whenever one
+    # applies, and only be tagged with the modality when nothing more
+    # fine-grained matches (e.g. a top-level ``...LanguageModel``,
+    # ``...VisionModel``, or ``...AudioModel`` container).
+    ("language", _LANGUAGE_NAME_HINTS, "translate", "indigo"),
+    ("vision", _VISION_NAME_HINTS, "visibility", "light_blue"),
+    ("audio", _AUDIO_NAME_HINTS, "graphic_eq", "purple"),
 )
 
 # Category, icon, and color used for modules that don't match any known role.
