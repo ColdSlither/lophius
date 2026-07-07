@@ -6,8 +6,9 @@ from __future__ import annotations
 import copy
 import os
 from collections import Counter
+from collections.abc import Iterator
 from contextlib import suppress
-from typing import Any, Iterable, cast
+from typing import Any, Iterable, cast, overload
 
 import torch
 from torch.nn import Module, ModuleList
@@ -786,6 +787,75 @@ class Models:
                     },
                 )
             )
+
+    def __len__(self) -> int:
+        """Return the number of wrapped models."""
+        return len(self.models)
+
+    @overload
+    def __getitem__(self, index: int) -> Model: ...
+
+    @overload
+    def __getitem__(self, index: slice) -> Models: ...
+
+    @overload
+    def __getitem__(self, index: str) -> Model | Models: ...
+
+    def __getitem__(self, index: int | slice | str) -> Model | Models:
+        """Return the model(s) selected by an index, slice, or source.
+
+        Indexing with a single integer returns the corresponding :class:`Model`.
+        Indexing with a slice returns a new :class:`Models` holding the selected
+        models, which are reused as-is (not reloaded). Indexing with a string
+        selects models by their :attr:`Model.source`: a single match returns
+        that :class:`Model`, while multiple matches return a new :class:`Models`
+        holding all of them (in order). In every case the selected models are
+        reused as-is.
+
+        Args:
+            index: An integer index, a slice, or a source string.
+
+        Returns:
+            The :class:`Model` at an integer index; a new :class:`Models` for a
+            slice; and, for a source string, the matching :class:`Model` (one
+            match) or a :class:`Models` of all matches (several).
+
+        Raises:
+            ValueError: If ``index`` is a slice that selects no models, since a
+                :class:`Models` collection must contain at least one model.
+            KeyError: If ``index`` is a source string that matches no model.
+        """
+        if isinstance(index, slice):
+            selected = self.models[index]
+            # A ``Models`` collection must be non-empty, so reject a slice that
+            # selects nothing rather than letting the constructor raise a less
+            # specific error.
+            if not selected:
+                raise ValueError("Slice selects no models.")
+            # The already-loaded ``Model`` instances are passed straight through,
+            # so the slice reuses them rather than reloading from source. A
+            # ``list[Model]`` is not assignable to the invariant
+            # ``list[ModelSpec]`` parameter, so cast to the (wider) spec list.
+            return Models(cast(list[ModelSpec], selected))
+
+        if isinstance(index, str):
+            # Select every model loaded from the given source, preserving order.
+            matches = [model for model in self.models if model.source == index]
+            if not matches:
+                raise KeyError(index)
+            # A lone match is returned as a bare ``Model``; several matches are
+            # wrapped in a new ``Models`` collection (reusing the instances).
+            if len(matches) == 1:
+                return matches[0]
+            # As with the slice case, cast the ``list[Model]`` to the invariant
+            # ``list[ModelSpec]`` parameter type.
+            return Models(cast(list[ModelSpec], matches))
+
+        return self.models[index]
+
+    def __iter__(self) -> Iterator[Model]:
+        """Iterate over the wrapped models, in order."""
+        return iter(self.models)
 
     def _repr_mimebundle_(
         self,
