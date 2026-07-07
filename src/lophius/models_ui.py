@@ -380,6 +380,46 @@ def _module_color_css() -> str:
     return "\n\n".join(rules)
 
 
+# JavaScript represents all numbers as IEEE 754 doubles, whose integers are
+# only exact up to 2**53 - 1. Bokeh (which Panel serializes through to the
+# browser) mirrors this limit and emits a "out of range integer may result in
+# loss of precision" ``BokehUserWarning`` for any integer beyond it. Hugging
+# Face uses such out-of-range values as "unbounded" sentinels -- most notably a
+# tokenizer's ``model_max_length``, set to ``int(1e30)`` -- which end up in the
+# JSON config editors and trip the warning.
+_MAX_SAFE_INT = 2**53 - 1
+
+
+def _json_safe(value: Any) -> Any:
+    """Recursively make a JSON-editor value safe to serialize to the browser.
+
+    Integers whose magnitude exceeds JavaScript's safe range (see
+    :data:`_MAX_SAFE_INT`) are converted to ``float`` so Bokeh serializes them
+    on its float path instead of emitting an "out of range integer" warning.
+    The values this affects are large "unbounded" sentinels (e.g. a tokenizer's
+    ``model_max_length`` of ``int(1e30)``) that originate from a ``float``
+    literal and so round-trip through ``float`` losslessly anyway; they can't be
+    represented exactly in the browser regardless. Containers are copied so the
+    live configuration is left untouched. ``bool`` is passed through unchanged
+    (it is a subclass of ``int`` but never out of range).
+
+    Args:
+        value: A value from a configuration dictionary (possibly nested).
+
+    Returns:
+        The value with any out-of-range integers converted to floats.
+    """
+    if isinstance(value, bool):
+        return value
+    if isinstance(value, int) and not -_MAX_SAFE_INT <= value <= _MAX_SAFE_INT:
+        return float(value)
+    if isinstance(value, dict):
+        return {key: _json_safe(item) for key, item in value.items()}
+    if isinstance(value, (list, tuple)):
+        return [_json_safe(item) for item in value]
+    return value
+
+
 def _apply_config_edits(config: PretrainedConfig, edits: dict[str, Any]) -> None:
     """Apply edited values from the config editor back onto a live config.
 
@@ -968,7 +1008,9 @@ class ModelViewer(Viewer):
             _apply_config_edits(self.model.config, new)
 
         return self._build_editable_config_tab(
-            value=self.model.config.to_dict(),
+            # Convert any out-of-range integer sentinels to floats so the editor
+            # can be serialized to the browser without a precision warning.
+            value=_json_safe(self.model.config.to_dict()),
             on_edit=_update_config,
             alert_text=(
                 "Some configuration changes only take effect after the model "
@@ -1003,7 +1045,9 @@ class ModelViewer(Viewer):
                     init_kwargs[key] = value
 
         return self._build_editable_config_tab(
-            value=self.model.tokenizer_config,
+            # Convert any out-of-range integer sentinels (chiefly a large
+            # ``model_max_length``) to floats so the editor serializes cleanly.
+            value=_json_safe(self.model.tokenizer_config),
             on_edit=_update_tokenizer_config,
             alert_text=(
                 "Some tokenizer configuration changes only take effect after "
