@@ -3,6 +3,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import inspect
 import json
 import re
@@ -28,6 +29,38 @@ from torch.nn import Module
 from transformers.configuration_utils import PretrainedConfig
 
 from .models import _ATTENTION_NAME_HINTS, _NORM_NAME_HINTS, Model, Models
+
+
+def _defer(callback: Callable[[], None]) -> None:
+    """Run a callback on the next event-loop iteration, after the current render.
+
+    A viewer's UI is built by a callback deferred through this helper rather
+    than eagerly in ``__init__``. That lets the viewer's empty ``loading``
+    container render *first* -- so the browser shows a blocking spinner -- and
+    the (slower) UI be built and mounted only afterwards. This is required, not
+    cosmetic: without it the browser receives a fully built tree straight away
+    and mounts it incrementally with no spinner, during which the frontend is
+    not yet wired up and controls such as the tab menu do not work.
+
+    The callback is scheduled on the running :mod:`asyncio` event loop (in a
+    notebook, the kernel's loop) via :meth:`loop.call_soon`. It is scheduled as
+    a plain synchronous callback, not a coroutine wrapped in a task, so nothing
+    can be garbage-collected while pending (scheduling this work as a coroutine
+    previously produced a "Task was destroyed but it is pending!" warning).
+    Outside a running loop (e.g. a plain script) there is no separate render
+    step to defer past, so the callback is simply run inline.
+
+    Args:
+        callback: A zero-argument, non-coroutine function to run.
+    """
+    try:
+        loop = asyncio.get_running_loop()
+    except RuntimeError:
+        callback()
+        return
+
+    loop.call_soon(callback)
+
 
 # Substrings used to heuristically classify modules by their role in the UI.
 # ``_ATTENTION_NAME_HINTS`` and ``_NORM_NAME_HINTS`` are shared with (and
@@ -533,24 +566,82 @@ class ModelViewer(Viewer):
 
     model: Model
 
-    def __init__(self, model: Model, **params: Any) -> None:
+    def __init__(self, model: Model, defer_build: bool = True, **params: Any) -> None:
         """Initialize the viewer.
 
         Args:
             model: The model to display.
+            defer_build: Whether to build the UI itself, deferred past the
+                initial render behind a loading spinner. This is the default
+                for standalone use. A parent that drives the build (and the
+                loading state) itself -- notably :class:`ModelsViewer` -- passes
+                ``False`` and calls :meth:`_ensure_built` directly, so the inner
+                viewer does not show a second, redundant spinner of its own.
             **params: Additional parameters forwarded to the Panel ``Viewer``.
         """
         self.model = model
         super().__init__(**params)
 
+        # The menu and tabs are created by ``_ensure_built``; ``_built`` guards
+        # it so the (idempotent) build runs at most once.
+        self._menu: pmui.TabMenu | None = None
+        self._tabs: list[pn.Column] = []
+        self._built = False
+
+        # Stable top-level container returned by ``__panel__``. Its ``loading``
+        # flag is toggled to block interaction (with a spinner overlay) while
+        # the UI is being built or the model is reloaded, either of which can
+        # take long enough to otherwise let the user act on a half-rendered or
+        # stale state -- e.g. clicking the tab menu before it is wired up. Its
+        # height is pinned so it doesn't collapse and re-expand while switching
+        # tabs (which caused a visible height "flash"); the value accommodates
+        # the tallest tab (the 700px editors plus the menu bar and padding),
+        # shorter tabs simply leave whitespace below, and vertical scrolling
+        # handles any content that exceeds this height.
+        self._container = pn.Column(
+            height=830,
+            scroll=True,
+            sizing_mode="stretch_width",
+        )
+
+        if defer_build:
+            # Standalone use: show a spinner immediately and build after the
+            # initial render (see ``_defer``), so the empty, blocked spinner
+            # renders first and the finished UI appears only once built.
+            # Building eagerly here would hand the browser a fully built tree
+            # with no spinner, and controls such as the tab menu would not work
+            # while it mounts.
+            self._container.loading = True
+            _defer(self._build_and_reveal)
+
+    def _build_and_reveal(self) -> None:
+        """Build the UI (if needed) and clear the loading spinner.
+
+        Used for standalone rendering, where this viewer owns its own spinner.
+        """
+        self._ensure_built()
+        self._container.loading = False
+
+    def _ensure_built(self) -> None:
+        """Build the tab menu and tab contents and mount them in the container.
+
+        Idempotent: the build runs at most once, guarded by ``_built``, so it
+        is safe to call from either the deferred standalone path or directly
+        from a parent viewer. Does not touch the loading state -- the caller
+        owns the spinner.
+        """
+        if self._built:
+            return
+        self._built = True
+
         # Each tab is a stable wrapper column whose single child is the built
-        # tab content, in the same order as the menu items below. The wrappers
-        # are the objects mounted by ``__panel__``; keeping them stable lets a
-        # tab be rebuilt after a model reload by swapping the wrapper's child
-        # (see ``_rebuild_dynamic_tabs``) without having to re-render the whole
-        # viewer. ``TabMenu`` is a navigation widget that only reports the
-        # active index, so the matching wrapper is shown separately (below).
-        self._tabs: list[pn.Column] = [
+        # tab content, in the same order as the menu items below. Keeping the
+        # wrappers stable lets a tab be rebuilt after a model reload by swapping
+        # the wrapper's child (see ``_rebuild_dynamic_tabs``) without having to
+        # re-render the whole viewer. ``TabMenu`` is a navigation widget that
+        # only reports the active index, so the matching wrapper is shown
+        # separately (below).
+        self._tabs = [
             pn.Column(builder(), sizing_mode="stretch_width")
             for builder in (
                 self._build_model_tab,
@@ -577,15 +668,32 @@ class ModelViewer(Viewer):
         )
 
         # Every tab's content is mounted at once; only the active tab is left
-        # visible. Rebuilding the content on each switch (e.g. via ``pn.bind``)
-        # would re-render and re-lay-out the whole tab, causing a visible
-        # half-second expand; toggling visibility keeps switching instant, as
-        # ``pn.Tabs`` does.
+        # visible. Rebuilding the content on each switch would re-render and
+        # re-lay-out the whole tab, causing a visible half-second expand;
+        # toggling visibility keeps switching instant, as ``pn.Tabs`` does.
+        active = self._menu.active or 0
         for index, tab in enumerate(self._tabs):
-            tab.visible = pn.bind(
-                lambda active, index=index: (active or 0) == index,
-                self._menu.param.active,
-            )
+            tab.visible = index == active
+
+        # Toggle tab visibility from a watcher on the menu's active index.
+        self._menu.param.watch(self._on_tab_change, "active")
+
+        # Mount the fully built UI. The caller owns the loading spinner.
+        self._container.objects = [self._menu, *self._tabs]
+
+    def _on_tab_change(self, event: Any) -> None:
+        """Show the newly selected tab by toggling tab visibility.
+
+        All tabs are pre-built and pre-mounted, so switching is a trivial,
+        synchronous visibility toggle: it does no heavy work and therefore
+        needs neither an ``async`` yield nor a loading overlay.
+
+        Args:
+            event: The parameter-change event carrying the new active index.
+        """
+        active = event.new or 0
+        for index, tab in enumerate(self._tabs):
+            tab.visible = index == active
 
     def _rebuild_dynamic_tabs(self) -> None:
         """Rebuild the tabs whose content reflects the (reloaded) model.
@@ -601,6 +709,10 @@ class ModelViewer(Viewer):
         is cheap, all tabs are rebuilt from scratch and swapped into their
         stable wrapper columns so the displayed information stays consistent.
         """
+        # The container's loading overlay is managed by the (async) caller that
+        # triggers the rebuild (e.g. the reload handler), so it stays up across
+        # both the model reload and this rebuild rather than flickering between
+        # them.
         builders = (
             self._build_model_tab,
             self._build_architecture_tab,
@@ -639,7 +751,11 @@ class ModelViewer(Viewer):
             )
         else:
             source_md = f"# {model.source}"
-        heading = pmui.Typography(source_md, margin=(0, 10))
+        # Use ``pn.pane.Markdown`` (which renders to HTML in Python) rather than
+        # ``pmui.Typography`` (which renders markdown client-side,
+        # asynchronously, causing the card to appear collapsed until the
+        # frontend finishes rendering).
+        heading = pn.pane.Markdown(source_md, margin=(0, 10))
 
         # ----- Headline statistics --------------------------------------------
         # Each statistic is paired with a distinct Material design color so the
@@ -741,7 +857,7 @@ class ModelViewer(Viewer):
 
         architecture_card = pmui.Card(
             objects=[
-                pmui.Typography(
+                pn.pane.Markdown(
                     "**Decoder layer classes**\n\n"
                     + ("\n".join(layer_lines) or "—")
                     + "\n\n**Attention classes**\n\n"
@@ -966,10 +1082,19 @@ class ModelViewer(Viewer):
             styles={"flex": "0 0 auto"},
         )
 
-        def _reload(event: Any) -> None:
+        async def _reload(event: Any) -> None:
             # Rebuild the underlying object from the current (edited)
-            # configuration so that construction-time options take effect.
+            # configuration so that construction-time options take effect. This
+            # is a coroutine so the loading states set below are flushed to the
+            # browser (at the ``await`` yield) before the blocking reload runs;
+            # a synchronous handler would only push the final, cleared state.
             reload_button.loading = True
+            # Block the whole viewer, not just the button: the reload and the
+            # subsequent tab rebuild replace every tab's content, so the user
+            # must not interact with the stale UI while that happens.
+            self._container.loading = True
+            # Yield so both loading overlays are shown before the reload begins.
+            await asyncio.sleep(0)
             try:
                 reload()
                 # Refresh the tabs whose content is derived from the model so
@@ -977,6 +1102,7 @@ class ModelViewer(Viewer):
                 self._rebuild_dynamic_tabs()
             finally:
                 reload_button.loading = False
+                self._container.loading = False
 
         reload_button.on_click(_reload)
 
@@ -1319,13 +1445,13 @@ class ModelViewer(Viewer):
         """
         items = [
             pn.Row(
-                pmui.Typography(
+                pn.pane.Markdown(
                     f"**{label}**",
                     margin=(0, 10, 0, 0),
                     width=180,
                     styles={"font-size": "1rem"},
                 ),
-                pmui.Typography(
+                pn.pane.Markdown(
                     value,
                     margin=0,
                     sizing_mode="stretch_width",
@@ -1345,18 +1471,9 @@ class ModelViewer(Viewer):
             The renderable Panel layout for the model summary: a Material tab
             menu above the content of the currently selected tab.
         """
-        # Pin the overall height so the container doesn't collapse and re-expand
-        # while switching tabs (which caused a visible height "flash"). The
-        # value accommodates the tallest tab (the 700px editors plus the menu
-        # bar and padding); shorter tabs simply leave whitespace below. Vertical
-        # scrolling handles any content that exceeds this height.
-        return pn.Column(
-            self._menu,
-            *self._tabs,
-            height=830,
-            scroll=True,
-            sizing_mode="stretch_width",
-        )
+        # The stable container built in ``__init__``, which shows a loading
+        # spinner until its deferred content (the tab menu and tabs) is built.
+        return self._container
 
 
 class ModelsViewer(Viewer):
@@ -1399,12 +1516,23 @@ class ModelsViewer(Viewer):
             if label_counts[label] > 1:
                 seen[label] += 1
                 label = f"{label} ({seen[label]})"
-            self._viewers[label] = ModelViewer(model)
+            # ``defer_build=False``: this viewer, not the inner ``ModelViewer``,
+            # drives the build (in ``_build_all``) and owns the single loading
+            # spinner, so the inner viewer never shows a spinner of its own.
+            self._viewers[label] = ModelViewer(model, defer_build=False)
 
-        # A stable wrapper column whose single child is the ``ModelViewer`` for
-        # the selected model. Switching the select swaps in the cached viewer
-        # (see ``_update_model``) rather than rebuilding it.
-        self._viewer_container = pn.Column(sizing_mode="stretch_width")
+        # A stable wrapper column that mounts every ``ModelViewer`` at once
+        # (see ``_build_all``); only the selected one is left visible.
+        # Switching the select just toggles which is visible (see
+        # ``_on_select_change``). ``min_height`` matches the inner
+        # ``ModelViewer`` container's pinned height so the wrapper reserves the
+        # viewer's space while it is still empty during the initial build,
+        # rather than collapsing to nothing and making the loading spinner
+        # cover only the select.
+        self._viewer_container = pn.Column(
+            min_height=830,
+            sizing_mode="stretch_width",
+        )
 
         self._select = pmui.Select(
             options=list(self._viewers),
@@ -1413,19 +1541,59 @@ class ModelsViewer(Viewer):
             margin=(5, 10),
             sizing_mode="stretch_width",
         )
-        self._select.param.watch(lambda event: self._update_model(event.new), "value")
+        self._select.param.watch(self._on_select_change, "value")
 
-        # Show the initially selected model.
-        self._update_model(self._select.value)
+        # The overall container (select + viewer) returned by ``__panel__``. Its
+        # ``loading`` flag shows a spinner over the whole viewer (the select
+        # included) during the one-time initial build in ``_build_all``. Once
+        # built, switching models is an instant visibility toggle that needs no
+        # spinner (see ``_on_select_change``).
+        self._container = pn.Column(
+            self._select,
+            self._viewer_container,
+            sizing_mode="stretch_width",
+        )
 
-    def _update_model(self, label: str) -> None:
-        """Display the model identified by ``label``.
+        # Build and mount every inner viewer up front, deferred behind the
+        # spinner, so that switching later is a trivial, instant visibility
+        # toggle. Both the building and the mounting are heavy, and doing
+        # either from the select's change callback stalls the kernel's comm
+        # channel enough to make subsequent switches (and tab switches)
+        # unreliable; doing it all once, at init, keeps every later switch a
+        # pure visibility toggle that does no heavy work.
+        self._container.loading = True
+        _defer(self._build_all)
+
+    def _build_all(self) -> None:
+        """Build and mount every inner viewer; show the initially selected one.
+
+        Deferred behind the loading spinner by ``__init__``. Every viewer is
+        built *and mounted* here at once; only the selected one is left
+        visible. Switching then merely toggles visibility (see
+        ``_on_select_change``), doing no build or mount/unmount work.
+        """
+        try:
+            selected = self._select.value
+            for label, viewer in self._viewers.items():
+                viewer._ensure_built()
+                viewer._container.visible = label == selected
+            # Mount all viewers at once; only the selected one is visible.
+            self._viewer_container.objects = list(self._viewers.values())
+        finally:
+            self._container.loading = False
+
+    def _on_select_change(self, event: Any) -> None:
+        """Display the model selected in the model selector.
+
+        A trivial, synchronous visibility toggle over the pre-built,
+        pre-mounted viewers (see ``_build_all``): it does no heavy work, so no
+        spinner is needed and there is nothing slow to wait for.
 
         Args:
-            label: The select label of the model to display.
+            event: The parameter-change event carrying the newly selected label.
         """
-        # Show the model's cached, persistent ``ModelViewer``.
-        self._viewer_container.objects = [self._viewers[label]]
+        for label, viewer in self._viewers.items():
+            viewer._container.visible = label == event.new
 
     def __panel__(self) -> pn.viewable.Viewable:
         """Return the Panel object used to render this viewer.
@@ -1434,8 +1602,6 @@ class ModelsViewer(Viewer):
             The renderable Panel layout: a model selector above the
             :class:`ModelViewer` for the currently selected model.
         """
-        return pn.Column(
-            self._select,
-            self._viewer_container,
-            sizing_mode="stretch_width",
-        )
+        # The stable container built in ``__init__`` (select + viewer), whose
+        # loading spinner covers both during the one-time initial build.
+        return self._container

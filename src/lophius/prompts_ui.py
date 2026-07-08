@@ -7,9 +7,9 @@ from typing import Any
 
 import pandas as pd
 import panel as pn
-import panel_material_ui as pmui
 from panel.viewable import Viewer
 
+from .models_ui import _defer
 from .prompts import Prompts
 
 
@@ -37,6 +37,44 @@ class PromptsViewer(Viewer):
         """
         self.prompts = prompts
         super().__init__(**params)
+
+        # Stable top-level container returned by ``__panel__``. Its ``loading``
+        # flag blocks interaction (with a spinner overlay) while the UI is
+        # built, since rendering a large prompt table can take long enough to
+        # otherwise let the user interact with a half-rendered state. Its
+        # height is pinned so it doesn't collapse and re-expand, and its top
+        # padding matches the ``ModelViewer`` tabs' so the contents don't
+        # squash against the top edge.
+        #
+        # It starts out empty and loading; ``_build_content`` fills it in once
+        # built. The build is deferred (see ``_defer``) so this empty, blocked
+        # spinner renders first and the finished table appears only once built.
+        self._container = pn.Column(
+            margin=(10, 0, 0, 0),
+            height=830,
+            scroll=True,
+            sizing_mode="stretch_width",
+            loading=True,
+        )
+
+        _defer(self._build_content)
+
+    def _build_content(self) -> None:
+        """Build the prompts table (and optional heading) and mount it.
+
+        Deferred past the initial render by ``__init__`` so the empty, loading
+        container is shown first; clears the loading state once mounted.
+        """
+        # Omit the heading entirely when there is no source, rather than
+        # leaving an empty placeholder.
+        heading = self._build_heading()
+        objects = (
+            [heading, self._build_table()]
+            if heading is not None
+            else [self._build_table()]
+        )
+        self._container.objects = objects
+        self._container.loading = False
 
     def _build_heading(self) -> pn.viewable.Viewable | None:
         """Build the source heading shown above the table.
@@ -68,7 +106,10 @@ class PromptsViewer(Viewer):
             # Local file: show the path, but there is nothing to link to.
             source_md = f"# {prompts.source}"
 
-        return pmui.Typography(source_md, margin=(0, 10))
+        # Use ``pn.pane.Markdown`` (which renders to HTML in Python) rather than
+        # a client-side-rendered markdown component, so the heading arrives
+        # pre-rendered instead of building up asynchronously in the browser.
+        return pn.pane.Markdown(source_md, margin=(0, 10))
 
     def _build_table(self) -> pn.viewable.Viewable:
         """Build the editable table of prompts and their active flags.
@@ -164,21 +205,5 @@ class PromptsViewer(Viewer):
             The renderable Panel layout: the editable prompts table, preceded by
             the source heading when the prompts have a source.
         """
-        heading = self._build_heading()
-        # Omit the heading entirely when there is no source, rather than leaving
-        # an empty placeholder.
-        objects = (
-            [heading, self._build_table()]
-            if heading is not None
-            else [self._build_table()]
-        )
-
-        return pn.Column(
-            *objects,
-            # Match the ``ModelViewer`` tabs' top padding so the contents don't
-            # squash against the top edge.
-            margin=(10, 0, 0, 0),
-            height=830,
-            scroll=True,
-            sizing_mode="stretch_width",
-        )
+        # The stable container populated in ``__init__``.
+        return self._container
