@@ -6,11 +6,13 @@ from __future__ import annotations
 import copy
 import os
 from collections import Counter
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
 from contextlib import suppress
+from threading import Thread
 from typing import Any, Iterable, cast, overload
 
 import torch
+from panel.viewable import Viewer
 from torch.nn import Module, ModuleList
 
 # These symbols are imported from their defining submodules rather than from the
@@ -20,13 +22,17 @@ from torch.nn import Module, ModuleList
 # ``PreTrainedModel`` as ``PreTrainedModel | Unknown``). Importing from the
 # submodules directly bypasses that fallback and yields precise types.
 from transformers.configuration_utils import PretrainedConfig
+from transformers.generation.streamers import TextIteratorStreamer
 from transformers.modeling_utils import PreTrainedModel
 from transformers.models.auto.modeling_auto import (
     AutoModelForCausalLM,
     AutoModelForImageTextToText,
 )
 from transformers.models.auto.tokenization_auto import AutoTokenizer
-from transformers.tokenization_utils_base import PreTrainedTokenizerBase
+from transformers.tokenization_utils_base import (
+    BatchEncoding,
+    PreTrainedTokenizerBase,
+)
 
 # Substrings used to heuristically classify modules by their role. These two
 # are used by :class:`Model` itself (to enumerate attention and normalization
@@ -260,6 +266,109 @@ class Model:
             raise ValueError(f"Could not load a tokenizer for '{self.source}'.")
         self.tokenizer = tokenizer
         self._configure_tokenizer()
+
+    def stream_chat(
+        self,
+        messages: list[dict[str, str]],
+        generation_kwargs: dict[str, Any] | None = None,
+    ) -> Iterator[str]:
+        """Stream a chat response to a conversation, token by token.
+
+        The conversation is rendered into a prompt using the tokenizer's chat
+        template (with a generation prompt appended), tokenized, and fed to the
+        model's :meth:`~transformers.GenerationMixin.generate`. Generation runs
+        on a background thread while a
+        :class:`~transformers.TextIteratorStreamer` yields the newly generated
+        text as it is produced, so callers can display the reply as it streams
+        rather than waiting for it to complete.
+
+        Args:
+            messages: The conversation so far, as a list of
+                ``{"role": ..., "content": ...}`` dictionaries in the format
+                accepted by :meth:`~transformers.PreTrainedTokenizer.apply_chat_template`.
+            generation_kwargs: Optional keyword arguments forwarded to
+                ``generate`` (e.g. ``max_new_tokens`` or ``temperature``). A
+                default ``max_new_tokens`` is applied only when not overridden
+                here.
+
+        Yields:
+            Successive chunks of newly generated text. Concatenating every
+            yielded chunk reconstructs the full reply.
+
+        Raises:
+            ValueError: If the tokenizer does not define a chat template, so the
+                conversation cannot be formatted.
+        """
+        if self.chat_template is None:
+            raise ValueError(
+                f"The tokenizer for '{self.source}' has no chat template, so a "
+                "conversation cannot be formatted for chat."
+            )
+
+        # Render the conversation into model inputs via the chat template,
+        # appending a generation prompt so the model continues as the assistant.
+        # ``return_dict=True`` with ``return_tensors="pt"`` yields a
+        # ``BatchEncoding``, but the overloads don't narrow the declared union
+        # return type on those arguments, so cast to the concrete type.
+        inputs = cast(
+            BatchEncoding,
+            self.tokenizer.apply_chat_template(
+                messages,
+                add_generation_prompt=True,
+                return_tensors="pt",
+                return_dict=True,
+            ),
+        )
+        # Place the inputs on the same device as the model's parameters so the
+        # forward pass doesn't fail on a device mismatch.
+        inputs = inputs.to(self.model.device)
+
+        # ``skip_prompt`` drops the prompt tokens from the stream so only the
+        # newly generated reply is yielded; ``skip_special_tokens`` keeps
+        # control tokens (e.g. the EOS marker) out of the displayed text.
+        streamer = TextIteratorStreamer(
+            self.tokenizer,
+            skip_prompt=True,
+            skip_special_tokens=True,
+        )
+
+        # A sensible default cap on the reply length, applied only when the
+        # caller has not specified one.
+        kwargs: dict[str, Any] = {"max_new_tokens": 512}
+        kwargs.update(generation_kwargs or {})
+        kwargs.update(inputs)
+        kwargs["streamer"] = streamer
+
+        # ``generate`` blocks until generation finishes, so run it on a
+        # background thread and consume the streamer's queue here. The thread is
+        # a daemon so it can't keep the process alive if generation outlives the
+        # caller (e.g. the reply is never fully consumed). ``generate`` is
+        # reached via dynamic submodule attribute lookup, which types as
+        # ``Tensor | Module``; cast to a callable so it is accepted as a target.
+        thread = Thread(
+            target=cast(Callable[..., Any], self.model.generate),
+            kwargs=kwargs,
+            daemon=True,
+        )
+        thread.start()
+
+        yield from streamer
+
+    @property
+    def chat(self) -> Viewer:
+        """A chat viewer for interactively chatting with the model.
+
+        Displaying this in a notebook brings up a chat interface backed by the
+        wrapped model, streaming each reply as it is generated.
+
+        Returns:
+            A Panel component rendering an interactive chat with the model.
+        """
+        # Imported lazily to break the circular import: ``chat_ui`` imports
+        # ``Model`` from this module for its type annotations.
+        from .chat_ui import ChatViewer
+
+        return ChatViewer(self)
 
     @property
     def config(self) -> PretrainedConfig:
