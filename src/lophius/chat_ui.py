@@ -323,8 +323,10 @@ class _BaseChatViewer(Viewer):
 
         # Its height is pinned to match the chat interface and it scrolls
         # internally, so an overflowing set of controls scrolls within the
-        # column rather than stretching the whole viewer taller.
+        # column rather than stretching the whole viewer taller. Subclasses may
+        # prepend extra controls (e.g. a model selector) via ``_config_prefix``.
         self._config_panel = pmui.Column(
+            *self._config_prefix(),
             self._system_prompt_input,
             pn.Spacer(height=20),
             self._max_new_tokens_input,
@@ -339,6 +341,18 @@ class _BaseChatViewer(Viewer):
             height=_VIEWER_HEIGHT,
             scroll=True,
         )
+
+    def _config_prefix(self) -> list[Any]:
+        """Return extra controls to place at the top of the config column.
+
+        The base viewer adds none; subclasses override to prepend their own
+        (e.g. the multi-model viewer's model selector). Called while building
+        the config panel, so any widgets returned must already be constructed.
+
+        Returns:
+            A list of Panel objects to place above the shared controls.
+        """
+        return []
 
     def _generation_config(self) -> dict[str, Any]:
         """Read the current sampling parameters into ``generate`` keyword args.
@@ -546,7 +560,9 @@ class ModelsChatViewer(_BaseChatViewer):
         # belong to, in chronological order. Used to show only the latest
         # round's buttons (see ``_update_button_visibility``).
         self._rounds: list[tuple[list[pmui.ChatMessage], list[pmui.Button]]] = []
-        # The context-size control is seeded from the first model.
+        # The context-size control is seeded from the first model. ``super()``
+        # builds the config panel, which calls ``_config_prefix`` to create and
+        # place the model selector.
         super().__init__(models[0], **params)
 
         # Inject a per-model color for each reply's user name. The rules target
@@ -567,22 +583,78 @@ class ModelsChatViewer(_BaseChatViewer):
         # (undoing a round restores the previous round's buttons).
         self._chat_interface.param.watch(self._update_button_visibility, "objects")
 
+    def _config_prefix(self) -> list[Any]:
+        """Create the model selector and place it atop the config column.
+
+        The selector chooses which models respond to each message; only the
+        selected ones generate a reply. All models are selected by default, and
+        at least one must remain selected -- clearing the last selection is
+        rejected and reverted (see :meth:`_on_model_selection_change`).
+
+        Returns:
+            The model selector followed by a spacer, to sit above the shared
+            controls.
+        """
+        self._model_select = pmui.MultiChoice(
+            label="Models",
+            options=list(self._labels),
+            value=list(self._labels),
+            sizing_mode="stretch_width",
+        )
+        self._model_select.param.watch(self._on_model_selection_change, "value")
+        return [self._model_select, pn.Spacer(height=20)]
+
+    def _on_model_selection_change(self, event: Any) -> None:
+        """Enforce that at least one model stays selected.
+
+        Args:
+            event: The parameter-change event carrying the old and new
+                selections. If the new selection is empty, it is reverted to the
+                previous non-empty selection.
+        """
+        if not event.new:
+            # Reject an empty selection by restoring the previous value. Guard
+            # against re-entrancy: setting ``value`` here re-fires this watcher,
+            # but with a non-empty ``new`` it simply does nothing.
+            self._model_select.value = event.old
+
+    def _selected_models(self) -> list[tuple[int, Model]]:
+        """Return the models the user has chosen to chat with.
+
+        Returns:
+            The selected models paired with their index in the full collection
+            (used for per-model labels and colors), in collection order. Falls
+            back to every model if the selection is somehow empty.
+        """
+        # ``value`` is typed as ``list | None``; treat ``None`` as empty, which
+        # the non-empty fallback below then handles.
+        chosen = set(self._model_select.value or [])
+        selected = [
+            (index, model)
+            for index, model in enumerate(self.models)
+            if self._labels[index] in chosen
+        ]
+        # The selector enforces a non-empty selection, but fall back to all
+        # models if that is somehow bypassed, so a round always has responders.
+        return selected or list(enumerate(self.models))
+
     async def _respond(
         self,
         contents: str,
         user: str,
         instance: pmui.ChatInterface,
     ) -> None:
-        """Answer the latest user message with every model.
+        """Answer the latest user message with every selected model.
 
         Serializes the conversation once (so every model sees the same history,
-        none seeing another's fresh reply), then streams each model's reply in
-        turn into its own labeled, colored message. Each reply carries a
-        "Continue from this" checkbox in its footer forming a single selection
-        group; the first reply is selected by default, so the conversation
-        continues from it unless the user picks another. Because a choice always
-        exists, this returns as soon as all replies are in -- the user is never
-        required to select before proceeding.
+        none seeing another's fresh reply), then streams each selected model's
+        reply in turn into its own labeled, colored message. Only the models
+        chosen in the model selector respond. Each reply carries a "Continue
+        from this" checkbox in its footer forming a single selection group; the
+        first reply is selected by default, so the conversation continues from
+        it unless the user picks another. Because a choice always exists, this
+        returns as soon as all replies are in -- the user is never required to
+        select before proceeding.
 
         Args:
             contents: The latest user message (unused; the full conversation is
@@ -606,9 +678,19 @@ class ModelsChatViewer(_BaseChatViewer):
         # stop cleanup. (Swallowing it corrupts the callback state, which
         # breaks the next response -- e.g. the following user message fails to
         # right-align.)
-        reply_messages: list[pmui.ChatMessage] = []
+        # Each streamed reply paired with its model's label, so the selection
+        # controls can relabel by the model that produced each message rather
+        # than by position (which differs from the model index when only a
+        # subset of models is selected).
+        # Snapshot the selected models once, at the start of the round, so a
+        # mid-stream change to the model selector (which stays interactive
+        # during generation, being outside the disabled chat input) cannot alter
+        # which models this round iterates; it takes effect from the next round.
+        selected_models = self._selected_models()
+
+        replies: list[tuple[str, pmui.ChatMessage]] = []
         try:
-            for index, model in enumerate(self.models):
+            for index, model in selected_models:
                 label = self._labels[index]
                 # ``send`` is typed as returning the base Panel ``ChatMessage``
                 # (or ``None`` when a message is filtered out, which doesn't
@@ -618,7 +700,7 @@ class ModelsChatViewer(_BaseChatViewer):
                     instance.send("", user=label, respond=False),
                 )
                 message.css_classes = [*message.css_classes, f"model-{index}"]
-                reply_messages.append(message)
+                replies.append((label, message))
 
                 reply = ""
                 # ``stream_chat`` is a sync generator; consume it off the event
@@ -632,12 +714,12 @@ class ModelsChatViewer(_BaseChatViewer):
             # committed reply to continue from even if generation was stopped
             # mid-way. Skipped only if stopped before the first reply message
             # was even created, leaving nothing to select.
-            if reply_messages:
-                self._attach_selection_controls(reply_messages)
+            if replies:
+                self._attach_selection_controls(replies)
 
     def _attach_selection_controls(
         self,
-        reply_messages: list[pmui.ChatMessage],
+        replies: list[tuple[str, pmui.ChatMessage]],
     ) -> None:
         """Attach a per-reply selection button, defaulting to the first reply.
 
@@ -657,16 +739,18 @@ class ModelsChatViewer(_BaseChatViewer):
         so exactly one reply is always marked.
 
         Args:
-            reply_messages: The candidate reply messages, one per model, in
-                model order.
+            replies: The candidate replies, each a ``(label, message)`` pair
+                where ``label`` is the producing model's label. Passing the
+                label explicitly (rather than indexing by position) keeps
+                relabeling correct when only a subset of models responded.
         """
         buttons: list[pmui.Button] = []
+        reply_messages = [message for _label, message in replies]
 
         def _select(index: int) -> None:
             # Relabel so only the chosen reply serializes as the committed
             # reply; the others keep their bare label and stay excluded.
-            for position, message in enumerate(reply_messages):
-                label = self._labels[position]
+            for position, (label, message) in enumerate(replies):
                 message.user = (
                     f"{_SELECTED_PREFIX}{label}" if position == index else label
                 )
@@ -690,13 +774,9 @@ class ModelsChatViewer(_BaseChatViewer):
         # already checked) rather than applied afterward via ``_select(0)``: a
         # post-construction icon update can race the button's mounting, which
         # intermittently left the default selection unmarked.
-        for index, message in enumerate(reply_messages):
+        for index, (label, message) in enumerate(replies):
             is_selected = index == 0
-            message.user = (
-                f"{_SELECTED_PREFIX}{self._labels[index]}"
-                if is_selected
-                else self._labels[index]
-            )
+            message.user = f"{_SELECTED_PREFIX}{label}" if is_selected else label
             button = pmui.Button(
                 label="Continue from this",
                 icon="radio_button_checked"
