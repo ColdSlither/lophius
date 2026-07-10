@@ -11,7 +11,7 @@ import panel_material_ui as pmui
 from panel.viewable import Viewer
 
 from .models import Model
-from .models_ui import _VIEWER_HEIGHT
+from .shared import _VIEWER_HEIGHT
 
 # The name shown for the assistant's messages. It is also the name the chat log
 # is serialized under, so it must round-trip through

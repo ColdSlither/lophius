@@ -9,8 +9,8 @@ import pandas as pd
 import panel as pn
 from panel.viewable import Viewer
 
-from .models_ui import _VIEWER_HEIGHT, _defer
 from .prompts import Prompts
+from .shared import _VIEWER_HEIGHT, _defer
 
 
 class PromptsViewer(Viewer):
