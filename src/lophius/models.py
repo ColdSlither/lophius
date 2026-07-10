@@ -270,6 +270,8 @@ class Model:
     def stream_chat(
         self,
         messages: list[dict[str, str]],
+        system_prompt: str | None = None,
+        max_context_tokens: int | None = None,
         generation_kwargs: dict[str, Any] | None = None,
     ) -> Iterator[str]:
         """Stream a chat response to a conversation, token by token.
@@ -286,6 +288,13 @@ class Model:
             messages: The conversation so far, as a list of
                 ``{"role": ..., "content": ...}`` dictionaries in the format
                 accepted by :meth:`~transformers.PreTrainedTokenizer.apply_chat_template`.
+            system_prompt: An optional system prompt to prepend to the
+                conversation as a leading ``system`` message. Ignored when empty
+                or ``None``.
+            max_context_tokens: An optional cap on the number of prompt tokens.
+                When the rendered prompt is longer, the oldest conversation
+                messages are dropped (keeping any system prompt) until it fits.
+                Ignored when ``None``.
             generation_kwargs: Optional keyword arguments forwarded to
                 ``generate`` (e.g. ``max_new_tokens`` or ``temperature``). A
                 default ``max_new_tokens`` is applied only when not overridden
@@ -305,6 +314,23 @@ class Model:
                 "conversation cannot be formatted for chat."
             )
 
+        # Prepend the system prompt (if any) as a leading ``system`` message, so
+        # it becomes part of the templated conversation. A separate list is
+        # built rather than mutating the caller's ``messages``.
+        conversation = list(messages)
+        if system_prompt:
+            conversation = [{"role": "system", "content": system_prompt}, *conversation]
+
+        # Drop the oldest turns until the rendered prompt fits the context
+        # budget, always keeping the (leading) system prompt so the model's
+        # instructions survive truncation.
+        if max_context_tokens is not None:
+            conversation = self._truncate_to_context(
+                conversation,
+                max_context_tokens,
+                keep_leading=1 if system_prompt else 0,
+            )
+
         # Render the conversation into model inputs via the chat template,
         # appending a generation prompt so the model continues as the assistant.
         # ``return_dict=True`` with ``return_tensors="pt"`` yields a
@@ -313,7 +339,7 @@ class Model:
         inputs = cast(
             BatchEncoding,
             self.tokenizer.apply_chat_template(
-                messages,
+                conversation,
                 add_generation_prompt=True,
                 return_tensors="pt",
                 return_dict=True,
@@ -353,6 +379,59 @@ class Model:
         thread.start()
 
         yield from streamer
+
+    def _truncate_to_context(
+        self,
+        conversation: list[dict[str, str]],
+        max_context_tokens: int,
+        keep_leading: int = 0,
+    ) -> list[dict[str, str]]:
+        """Drop the oldest messages so the rendered prompt fits a token budget.
+
+        The conversation is repeatedly re-rendered with the chat template (the
+        only faithful measure of the prompt length, since the template adds
+        control tokens around each message) and, while it exceeds
+        ``max_context_tokens``, the oldest droppable message is removed. The
+        first ``keep_leading`` messages are never dropped, which is used to
+        preserve a leading system prompt.
+
+        Args:
+            conversation: The messages to fit, oldest first.
+            max_context_tokens: The maximum allowed number of prompt tokens.
+            keep_leading: The number of leading messages to always keep.
+
+        Returns:
+            The (possibly shortened) conversation. At least the ``keep_leading``
+            messages are always returned, even if they alone exceed the budget.
+        """
+        conversation = list(conversation)
+        while len(conversation) > keep_leading and (
+            self._prompt_length(conversation) > max_context_tokens
+        ):
+            # Drop the oldest message that isn't protected by ``keep_leading``.
+            del conversation[keep_leading]
+        return conversation
+
+    def _prompt_length(self, conversation: list[dict[str, str]]) -> int:
+        """Return the token count of the templated prompt for a conversation.
+
+        Args:
+            conversation: The messages to render, oldest first.
+
+        Returns:
+            The number of tokens in the prompt produced by the chat template
+            with a generation prompt appended, matching what :meth:`stream_chat`
+            feeds to the model.
+        """
+        token_ids = cast(
+            list[int],
+            self.tokenizer.apply_chat_template(
+                conversation,
+                add_generation_prompt=True,
+                tokenize=True,
+            ),
+        )
+        return len(token_ids)
 
     @property
     def chat(self) -> Viewer:

@@ -9,7 +9,7 @@ import pandas as pd
 import panel as pn
 from panel.viewable import Viewer
 
-from .models_ui import _defer
+from .models_ui import _VIEWER_HEIGHT, _defer
 from .prompts import Prompts
 
 
@@ -51,7 +51,7 @@ class PromptsViewer(Viewer):
         # spinner renders first and the finished table appears only once built.
         self._container = pn.Column(
             margin=(10, 0, 0, 0),
-            height=830,
+            height=_VIEWER_HEIGHT,
             scroll=True,
             sizing_mode="stretch_width",
             loading=True,

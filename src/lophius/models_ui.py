@@ -30,6 +30,14 @@ from transformers.configuration_utils import PretrainedConfig
 
 from .models import _ATTENTION_NAME_HINTS, _NORM_NAME_HINTS, Model, Models
 
+# The overall pinned height (in pixels) of a top-level Lophius viewer. Shared by
+# every viewer (model, models, prompts, and chat) so they render at a
+# consistent height. It is pinned so a viewer doesn't collapse and re-expand as
+# its content changes; the value accommodates the tallest content (the 700px
+# editors/tables plus surrounding chrome), with shorter content leaving
+# whitespace below and vertical scrolling handling any overflow.
+_VIEWER_HEIGHT = 830
+
 
 def _defer(callback: Callable[[], None]) -> None:
     """Run a callback on the next event-loop iteration, after the current render.
@@ -593,13 +601,10 @@ class ModelViewer(Viewer):
         # the UI is being built or the model is reloaded, either of which can
         # take long enough to otherwise let the user act on a half-rendered or
         # stale state -- e.g. clicking the tab menu before it is wired up. Its
-        # height is pinned so it doesn't collapse and re-expand while switching
-        # tabs (which caused a visible height "flash"); the value accommodates
-        # the tallest tab (the 700px editors plus the menu bar and padding),
-        # shorter tabs simply leave whitespace below, and vertical scrolling
-        # handles any content that exceeds this height.
+        # height is pinned (see ``_VIEWER_HEIGHT``) so it doesn't collapse and
+        # re-expand while switching tabs, which caused a visible height "flash".
         self._container = pn.Column(
-            height=830,
+            height=_VIEWER_HEIGHT,
             scroll=True,
             sizing_mode="stretch_width",
         )
@@ -1530,7 +1535,7 @@ class ModelsViewer(Viewer):
         # rather than collapsing to nothing and making the loading spinner
         # cover only the select.
         self._viewer_container = pn.Column(
-            min_height=830,
+            min_height=_VIEWER_HEIGHT,
             sizing_mode="stretch_width",
         )
 
