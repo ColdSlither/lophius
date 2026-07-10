@@ -29,7 +29,7 @@ from torch.nn import Module
 from transformers.configuration_utils import PretrainedConfig
 
 from .models import _ATTENTION_NAME_HINTS, _NORM_NAME_HINTS, Model, Models
-from .shared import _VIEWER_HEIGHT, _defer
+from .shared import _MATERIAL_COLORS, _VIEWER_HEIGHT, _defer
 
 # Substrings used to heuristically classify modules by their role in the UI.
 # ``_ATTENTION_NAME_HINTS`` and ``_NORM_NAME_HINTS`` are shared with (and
@@ -295,29 +295,6 @@ def _format_count(value: int) -> str:
         The integer rendered as a string with grouped thousands.
     """
     return f"{value:,}"
-
-
-# A selection of Material design primary (500) colors, used to give each
-# headline statistic its own distinct, recognizable hue.
-_MATERIAL_COLORS: dict[str, str] = {
-    "red": "#f44336",
-    "pink": "#e91e63",
-    "purple": "#9c27b0",
-    "deep_purple": "#673ab7",
-    "indigo": "#3f51b5",
-    "blue": "#2196f3",
-    "light_blue": "#03a9f4",
-    "cyan": "#00bcd4",
-    "teal": "#009688",
-    "green": "#4caf50",
-    "light_green": "#8bc34a",
-    "lime": "#afb42b",
-    "amber": "#ffc107",
-    "orange": "#ff9800",
-    "deep_orange": "#ff5722",
-    "brown": "#795548",
-    "blue_grey": "#607d8b",
-}
 
 
 # Prefix for the value assigned to a tree item's ``color`` attribute (which is

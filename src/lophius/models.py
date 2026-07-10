@@ -445,9 +445,9 @@ class Model:
         """
         # Imported lazily to break the circular import: ``chat_ui`` imports
         # ``Model`` from this module for its type annotations.
-        from .chat_ui import ChatViewer
+        from .chat_ui import ModelChatViewer
 
-        return ChatViewer(self)
+        return ModelChatViewer(self)
 
     @property
     def config(self) -> PretrainedConfig:
@@ -1044,6 +1044,23 @@ class Models:
     def __iter__(self) -> Iterator[Model]:
         """Iterate over the wrapped models, in order."""
         return iter(self.models)
+
+    @property
+    def chat(self) -> Viewer:
+        """A chat viewer for interactively chatting with all models at once.
+
+        Displaying this in a notebook brings up a chat interface backed by every
+        wrapped model. Each user message is answered by all models in turn, and
+        the user selects which reply to continue the conversation from.
+
+        Returns:
+            A Panel component rendering an interactive multi-model chat.
+        """
+        # Imported lazily to break the circular import: ``chat_ui`` imports
+        # ``Models`` from this module for its type annotations.
+        from .chat_ui import ModelsChatViewer
+
+        return ModelsChatViewer(self)
 
     def _repr_mimebundle_(
         self,

@@ -3,29 +3,33 @@
 
 from __future__ import annotations
 
+import asyncio
+from collections import Counter
 from collections.abc import Iterator
-from typing import Any
+from typing import Any, cast
 
 import panel as pn
 import panel_material_ui as pmui
 from panel.viewable import Viewer
 
-from .models import Model
-from .shared import _VIEWER_HEIGHT
-
-# The name shown for the assistant's messages. It is also the name the chat log
-# is serialized under, so it must round-trip through
-# :meth:`~panel.chat.ChatFeed.serialize` back to the ``"assistant"`` role that
-# the tokenizer's chat template expects.
-_ASSISTANT_USER = "Assistant"
+from .models import Model, Models
+from .shared import _MATERIAL_COLORS, _VIEWER_HEIGHT
 
 # The name shown for (and role serialized from) the human's messages.
 _HUMAN_USER = "User"
 
+# The prefix applied to a model's label to mark the reply the user selected to
+# continue the conversation from. A selected reply's user is
+# ``"Selected: <model-id>"``, which distinguishes it from an unselected reply
+# (whose user is the bare ``"<model-id>"``) so that selected replies survive
+# serialization while unselected ones are excluded (see
+# :meth:`ModelsChatViewer._serialize_history`).
+_SELECTED_PREFIX = "Selected: "
+
 # The width (in pixels) of the configuration column on the right.
 _CONFIG_WIDTH = 320
 
-# The system prompt the configuration drawer starts with.
+# The system prompt the configuration column starts with.
 _DEFAULT_SYSTEM_PROMPT = "You are a helpful assistant."
 
 # The default cap on the context size, in tokens. Modern models can declare
@@ -35,59 +39,87 @@ _DEFAULT_SYSTEM_PROMPT = "You are a helpful assistant."
 # bound).
 _DEFAULT_MAX_CONTEXT_TOKENS = 8192
 
+# The Material palette keys cycled through to color each model's replies. Chosen
+# to be visually distinct from one another; when there are more models than
+# colors the sequence simply repeats.
+_MODEL_COLOR_KEYS: tuple[str, ...] = (
+    "blue",
+    "deep_purple",
+    "teal",
+    "orange",
+    "pink",
+    "green",
+    "indigo",
+    "red",
+    "cyan",
+    "amber",
+)
 
-class ChatViewer(Viewer):
-    """A Panel viewer that renders a chat interface for a :class:`Model`.
 
-    The viewer wraps a single :class:`Model` in a
-    :class:`panel_material_ui.ChatInterface`. Each message the user sends is
-    answered by the wrapped model: the whole conversation so far is formatted
-    with the model's chat template and streamed back token by token as the
-    model generates its reply.
+def _model_labels(models: list[Model]) -> list[str]:
+    """Build a unique display label for each model, based on its source.
 
-    A configuration column on the right exposes the system prompt, the
-    output-length and context-size limits, and the standard sampling parameters
-    (temperature, top-p, top-k, and repetition penalty), which are read fresh on
-    every message so changes take effect immediately.
+    Several models can share the same :attr:`Model.source` (e.g. the same
+    checkpoint loaded twice with different settings), so duplicate sources are
+    disambiguated with a positional suffix, mirroring
+    :class:`~lophius.models_ui.ModelsViewer`. The labels double as the chat
+    ``user`` names, so they must be unique for serialization to attribute each
+    reply to the right model.
 
-    Attributes:
-        model: The model being chatted with.
+    Args:
+        models: The models to label, in order.
+
+    Returns:
+        A list of unique labels, one per model, in the same order.
+    """
+    source_counts: Counter[str] = Counter(model.source for model in models)
+    seen: Counter[str] = Counter()
+    labels: list[str] = []
+    for model in models:
+        label = model.source
+        if source_counts[label] > 1:
+            seen[label] += 1
+            label = f"{label} ({seen[label]})"
+        labels.append(label)
+    return labels
+
+
+class _BaseChatViewer(Viewer):
+    """Shared scaffolding for the single- and multi-model chat viewers.
+
+    This base class builds the configuration column (system prompt, length
+    limits, and sampling parameters), reads those controls into generation
+    keyword arguments, and lays out a :class:`panel_material_ui.ChatInterface`
+    next to the configuration column. Subclasses supply the response
+    :meth:`callback <_respond>` and any additional interface options.
     """
 
-    model: Model
-
-    def __init__(self, model: Model, **params: Any) -> None:
-        """Initialize the viewer.
+    def __init__(self, first_model: Model, **params: Any) -> None:
+        """Initialize the shared viewer scaffolding.
 
         Args:
-            model: The model to chat with.
+            first_model: A model whose declared context length seeds the
+                context-size control's default and upper bound. For a
+                single-model viewer this is the model itself; for a multi-model
+                viewer it is the first model in the collection.
             **params: Additional parameters forwarded to the Panel ``Viewer``.
         """
-        self.model = model
         super().__init__(**params)
 
-        self._build_config_widgets()
+        self._build_config_widgets(first_model)
 
         self._chat_interface = pmui.ChatInterface(
             callback=self._respond,
-            # The reply comes from the wrapped model, so label it (and thus
-            # serialize it) as the assistant; ``_HUMAN_USER`` names the user
-            # side. Both names round-trip through ``serialize`` back to the
-            # ``"user"``/``"assistant"`` roles the chat template expects.
-            callback_user=_ASSISTANT_USER,
             user=_HUMAN_USER,
-            # The reply is produced by a generator, so show the stop button to
-            # let the user interrupt a long generation.
-            show_stop=True,
-            # This viewer chats with one fixed model, so there is nothing to
-            # rerun a previous prompt against differently; drop the button.
+            # This viewer chats with fixed models, so there is nothing to rerun a
+            # previous prompt against differently; drop the button.
             show_rerun=False,
             # Disable the built-in "revert" behavior, whereby clicking clear (or
             # undo) a second time restores the just-removed messages. Supplying
             # any ``button_properties`` flips the interface's ``_allow_revert``
             # off; an empty entry for ``clear`` keeps its default icon and
             # callback while making the clear permanent.
-            button_properties={"clear": {}},
+            button_properties=self._button_properties(),
             # We don't support attachments, so hide the file-upload action
             # button next to the input.
             input_params={"enable_upload": False},
@@ -107,12 +139,66 @@ class ChatViewer(Viewer):
             height=_VIEWER_HEIGHT,
         )
 
-    def _build_config_widgets(self) -> None:
-        """Create the configuration widgets and their containing panel.
+        # Right-align the user's own messages to set them apart from the
+        # models' replies. The Material ``ChatMessage`` only auto-places
+        # ``"user"`` messages on the right when its ``placement`` is left unset,
+        # but its class default is ``"left"`` (not ``None``), so that never
+        # triggers; set it explicitly on each user message as it appears.
+        self._chat_interface.param.watch(self._align_user_messages, "objects")
+
+    def _align_user_messages(self, *events: Any) -> None:
+        """Right-align every user message in the chat log.
+
+        Runs whenever the log changes (the ``objects`` watcher), setting
+        ``placement="right"`` on messages sent by the user so they render on the
+        opposite side from the models' replies. Setting an already-right message
+        again is a harmless no-op.
+
+        Args:
+            *events: The parameter-change event(s) from the ``objects`` watcher
+                (unused; the log is read directly).
+        """
+        for message in self._chat_interface.objects:
+            if message.user == _HUMAN_USER:
+                message.placement = "right"
+
+    def _button_properties(self) -> dict[str, Any]:
+        """Return the ``button_properties`` for the chat interface.
+
+        The base configuration only disables the clear button's revert behavior
+        (see the note where this is used). Subclasses override to add their own
+        buttons or callbacks.
+
+        Returns:
+            A mapping suitable for ``ChatInterface.button_properties``.
+        """
+        return {"clear": {}}
+
+    def _respond(
+        self,
+        contents: str,
+        user: str,
+        instance: pmui.ChatInterface,
+    ) -> Any:
+        """Respond to a user message. Implemented by subclasses.
+
+        Args:
+            contents: The latest user message.
+            user: The name of the user who sent the message.
+            instance: The chat interface the message was sent to.
+        """
+        raise NotImplementedError
+
+    def _build_config_widgets(self, first_model: Model) -> None:
+        """Create the configuration widgets and their containing column.
 
         The widgets are stored on the instance so their live values can be read
         when responding (see :meth:`_generation_config`). They are laid out in a
-        single column that forms the drawer's contents.
+        single fixed-width column that sits permanently to the right of the chat.
+
+        Args:
+            first_model: The model whose declared context length seeds the
+                context-size control's default and upper bound.
         """
         # ----- System prompt --------------------------------------------------
         self._system_prompt_input = pmui.TextAreaInput(
@@ -128,7 +214,7 @@ class ChatViewer(Viewer):
         # ----- Length limits --------------------------------------------------
         # The largest context the model was trained for, used as the upper bound
         # for the context-size control when the model declares it.
-        model_context = self.model.max_position_embeddings
+        model_context = first_model.max_position_embeddings
 
         # Default the context size to a modest value to keep VRAM usage in
         # check, but never above the model's own limit when it declares a
@@ -184,10 +270,9 @@ class ChatViewer(Viewer):
             sizing_mode="stretch_width",
         )
 
-        # A fixed-width column that sits permanently to the right of the chat
-        # (see ``__panel__``). Its height is pinned to match the chat interface
-        # and it scrolls internally, so an overflowing set of controls scrolls
-        # within the column rather than stretching the whole viewer taller.
+        # Its height is pinned to match the chat interface and it scrolls
+        # internally, so an overflowing set of controls scrolls within the
+        # column rather than stretching the whole viewer taller.
         self._config_panel = pmui.Column(
             self._system_prompt_input,
             pn.Spacer(height=20),
@@ -242,59 +327,18 @@ class ChatViewer(Viewer):
 
         return config
 
-    def _respond(
-        self,
-        contents: str,
-        user: str,
-        instance: pmui.ChatInterface,
-    ) -> Iterator[str]:
-        """Stream the model's reply to the latest user message.
+    def _chat_kwargs(self) -> dict[str, Any]:
+        """Bundle the current configuration into :meth:`Model.stream_chat` args.
 
-        This is the :class:`~panel_material_ui.ChatInterface` callback. It reads
-        the whole conversation so far from the interface, applies the current
-        configuration from the drawer, formats the conversation with the model's
-        chat template, and yields the model's reply as it streams.
-
-        Args:
-            contents: The latest user message (unused; the full conversation is
-                read from ``instance`` instead so earlier turns are included).
-            user: The name of the user who sent the message (unused).
-            instance: The chat interface the message was sent to.
-
-        Yields:
-            The reply generated so far, re-yielded in full on every new chunk.
-            The interface replaces the streamed message with each yield, so the
-            accumulated text (rather than the latest chunk) is yielded to keep
-            the growing reply visible.
+        Returns:
+            The keyword arguments (system prompt, context cap, and generation
+            settings) shared by every reply, read fresh from the controls.
         """
-        # Serialize the whole conversation into the ``[{"role", "content"}]``
-        # form the chat template consumes, so every earlier turn is included as
-        # context rather than only the latest message.
-        #
-        # ``_click_send`` wraps the typed text in a ``Markdown`` pane, so the
-        # message object is a ``Viewable`` rather than a bare string. By
-        # default the serializer prefixes such objects with their label (e.g.
-        # ``"Hi"`` becomes ``Markdown='Hi'``), which would corrupt the prompt
-        # fed to the chat template; disable both label prefixes so only the raw
-        # message text is serialized.
-        messages = instance.serialize(
-            format="transformers",
-            prefix_with_viewable_label=False,
-            prefix_with_container_label=False,
-        )
-
-        # The interface's ``_upsert_message`` *replaces* the streamed message on
-        # each yield rather than appending, so accumulate the chunks and yield
-        # the full reply each time.
-        reply = ""
-        for chunk in self.model.stream_chat(
-            messages,
-            system_prompt=self._system_prompt_input.value or None,
-            max_context_tokens=self._max_context_tokens_input.value,
-            generation_kwargs=self._generation_config(),
-        ):
-            reply += chunk
-            yield reply
+        return {
+            "system_prompt": self._system_prompt_input.value or None,
+            "max_context_tokens": self._max_context_tokens_input.value,
+            "generation_kwargs": self._generation_config(),
+        }
 
     def __panel__(self) -> pn.viewable.Viewable:
         """Return the Panel object used to render this viewer.
@@ -310,3 +354,456 @@ class ChatViewer(Viewer):
             self._config_panel,
             sizing_mode="stretch_width",
         )
+
+
+class ModelChatViewer(_BaseChatViewer):
+    """A Panel viewer that renders a chat interface for a single :class:`Model`.
+
+    Each message the user sends is answered by the wrapped model: the whole
+    conversation so far is formatted with the model's chat template and streamed
+    back token by token as the model generates its reply. Replies are labeled
+    with the model's identifier.
+
+    A configuration column on the right exposes the system prompt, the
+    output-length and context-size limits, and the standard sampling parameters
+    (temperature, top-p, top-k, and repetition penalty), which are read fresh on
+    every message so changes take effect immediately.
+
+    Attributes:
+        model: The model being chatted with.
+    """
+
+    model: Model
+
+    def __init__(self, model: Model, **params: Any) -> None:
+        """Initialize the viewer.
+
+        Args:
+            model: The model to chat with.
+            **params: Additional parameters forwarded to the Panel ``Viewer``.
+        """
+        self.model = model
+        # The reply's user name is the model's label, so each reply is clearly
+        # attributed to the model it came from (rather than a generic
+        # "Assistant"). A single model needs no disambiguation.
+        self._label = _model_labels([model])[0]
+        super().__init__(model, **params)
+
+        # Label the callback's replies with the model's identifier. The default
+        # ``role_names`` maps ``callback_user`` to the ``assistant`` role, so
+        # the reply still serializes as an assistant turn for the next prompt.
+        self._chat_interface.callback_user = self._label
+
+    def _respond(
+        self,
+        contents: str,
+        user: str,
+        instance: pmui.ChatInterface,
+    ) -> Iterator[str]:
+        """Stream the model's reply to the latest user message.
+
+        This is the :class:`~panel_material_ui.ChatInterface` callback. It reads
+        the whole conversation so far from the interface, applies the current
+        configuration, formats the conversation with the model's chat template,
+        and yields the model's reply as it streams.
+
+        Args:
+            contents: The latest user message (unused; the full conversation is
+                read from ``instance`` instead so earlier turns are included).
+            user: The name of the user who sent the message (unused).
+            instance: The chat interface the message was sent to.
+
+        Yields:
+            The reply generated so far, re-yielded in full on every new chunk.
+            The interface replaces the streamed message with each yield, so the
+            accumulated text (rather than the latest chunk) is yielded to keep
+            the growing reply visible.
+        """
+        messages = _serialize(instance)
+
+        # The interface's ``_upsert_message`` *replaces* the streamed message on
+        # each yield rather than appending, so accumulate the chunks and yield
+        # the full reply each time.
+        reply = ""
+        for chunk in self.model.stream_chat(messages, **self._chat_kwargs()):
+            reply += chunk
+            yield reply
+
+
+class ModelsChatViewer(_BaseChatViewer):
+    """A Panel viewer that renders a multi-model chat for a :class:`Models`.
+
+    Each message the user sends is answered by *every* model in the collection,
+    one after another, each reply labeled and colored per model. The user then
+    picks the reply to continue the conversation from by clicking its "Continue
+    from this" button; only the selected reply becomes part of the history the
+    models see on the next round, while the unselected replies remain visible
+    (but excluded from the conversation).
+
+    A configuration column on the right exposes the shared system prompt, length
+    limits, and sampling parameters applied to every model.
+
+    Attributes:
+        models: The model collection being chatted with.
+    """
+
+    models: Models
+
+    def __init__(self, models: Models, **params: Any) -> None:
+        """Initialize the viewer.
+
+        Args:
+            models: The model collection to chat with.
+            **params: Additional parameters forwarded to the Panel ``Viewer``.
+        """
+        self.models = models
+        # A unique, per-model label used both as the reply's ``user`` name (so
+        # replies are attributed and colored per model) and as the key for
+        # excluding unselected replies from serialization.
+        self._labels = _model_labels(list(models))
+        # Each round's selection buttons, paired with the reply messages they
+        # belong to, in chronological order. Used to show only the latest
+        # round's buttons (see ``_update_button_visibility``).
+        self._rounds: list[tuple[list[pmui.ChatMessage], list[pmui.Button]]] = []
+        # The context-size control is seeded from the first model.
+        super().__init__(models[0], **params)
+
+        # Inject a per-model color for each reply's user name. The rules target
+        # the message whose header shows the model's label; a selected reply
+        # keeps the same color (its user just gains the ``Selected: `` prefix),
+        # so both variants are colored.
+        self._chat_interface.message_params = {
+            **self._chat_interface.message_params,
+            "stylesheets": [
+                *self._chat_interface.message_params["stylesheets"],
+                self._model_color_css(),
+            ],
+        }
+
+        # Show only the most recent round's selection buttons. The chat log is
+        # bidirectionally linked to ``objects``, so this fires whenever messages
+        # are added (a new round hides the previous round's buttons) or removed
+        # (undoing a round restores the previous round's buttons).
+        self._chat_interface.param.watch(self._update_button_visibility, "objects")
+
+    def _model_color(self, index: int) -> str:
+        """Return the hex color for the model at ``index``.
+
+        Args:
+            index: The model's position in the collection.
+
+        Returns:
+            A hex color string, cycling through the palette when there are more
+            models than colors.
+        """
+        key = _MODEL_COLOR_KEYS[index % len(_MODEL_COLOR_KEYS)]
+        return _MATERIAL_COLORS[key]
+
+    def _model_color_css(self) -> str:
+        """Generate CSS coloring each model's reply name label by its model.
+
+        Each reply message is tagged with a per-model ``model-<index>`` CSS
+        class (see :meth:`_respond`); this emits one rule per model coloring the
+        name label of messages carrying that class. The rule is injected into
+        every message's shadow root via the shared ``message_params``
+        stylesheets, and only takes effect on the messages actually tagged.
+
+        Returns:
+            A CSS string injected into every message's shadow root.
+        """
+        # Each model gets a class ``model-<index>`` and a matching rule coloring
+        # its name label; both the ``:host`` form (class on the shadow host) and
+        # the descendant form are emitted so whichever the message applies takes
+        # effect.
+        # The message's user name is rendered as a Material caption
+        # (``.MuiTypography-caption``); there is no name-specific class. Scoping
+        # each rule to the per-model ``model-<index>`` message class (set on the
+        # message host, matched via ``:host``) keeps it from touching any other
+        # caption, and with the timestamp and avatar hidden the name is the only
+        # caption left in a reply message.
+        rules: list[str] = []
+        for index in range(len(self._labels)):
+            color = self._model_color(index)
+            # Emit both the ``:host`` form (class on the shadow host) and the
+            # descendant form (class on an element inside the tree), so the rule
+            # applies whichever way the ``model-<index>`` class lands.
+            rules.append(
+                f":host(.model-{index}) .MuiTypography-caption, "
+                f".model-{index} .MuiTypography-caption "
+                f"{{ color: {color}; font-weight: 600; }}"
+            )
+        return "\n".join(rules)
+
+    async def _respond(
+        self,
+        contents: str,
+        user: str,
+        instance: pmui.ChatInterface,
+    ) -> None:
+        """Answer the latest user message with every model.
+
+        Serializes the conversation once (so every model sees the same history,
+        none seeing another's fresh reply), then streams each model's reply in
+        turn into its own labeled, colored message. Each reply carries a
+        "Continue from this" checkbox in its footer forming a single selection
+        group; the first reply is selected by default, so the conversation
+        continues from it unless the user picks another. Because a choice always
+        exists, this returns as soon as all replies are in -- the user is never
+        required to select before proceeding.
+
+        Args:
+            contents: The latest user message (unused; the full conversation is
+                read from ``instance`` instead).
+            user: The name of the user who sent the message (unused).
+            instance: The chat interface the message was sent to.
+        """
+        # Snapshot the history before any reply is added, so every model is
+        # prompted with the same conversation and no model sees another model's
+        # just-generated reply.
+        messages = self._serialize_history(instance)
+
+        chat_kwargs = self._chat_kwargs()
+
+        # Stream each model's reply in turn into its own message. Pressing stop
+        # cancels this coroutine, raising ``CancelledError`` at the ``await``
+        # below. The round is finalized in a ``finally`` -- attaching the
+        # selection controls to whatever replies exist -- so a stopped round is
+        # still selectable rather than left half-built, while the cancellation
+        # is *not* suppressed: it must propagate so the chat feed runs its own
+        # stop cleanup. (Swallowing it corrupts the callback state, which
+        # breaks the next response -- e.g. the following user message fails to
+        # right-align.)
+        reply_messages: list[pmui.ChatMessage] = []
+        try:
+            for index, model in enumerate(self.models):
+                label = self._labels[index]
+                # ``send`` is typed as returning the base Panel ``ChatMessage``
+                # (or ``None`` when a message is filtered out, which doesn't
+                # happen here); cast to the concrete pmui type actually created.
+                message = cast(
+                    pmui.ChatMessage,
+                    instance.send("", user=label, respond=False),
+                )
+                message.css_classes = [*message.css_classes, f"model-{index}"]
+                reply_messages.append(message)
+
+                reply = ""
+                # ``stream_chat`` is a sync generator; consume it off the event
+                # loop so streaming doesn't block the UI, updating per chunk.
+                async for chunk in _aiter(model.stream_chat(messages, **chat_kwargs)):
+                    reply += chunk
+                    message.object = reply
+        finally:
+            # Runs on normal completion and on stop alike. Attach the selection
+            # controls and select the first reply by default, so the round has a
+            # committed reply to continue from even if generation was stopped
+            # mid-way. Skipped only if stopped before the first reply message
+            # was even created, leaving nothing to select.
+            if reply_messages:
+                self._attach_selection_controls(reply_messages)
+
+    def _attach_selection_controls(
+        self,
+        reply_messages: list[pmui.ChatMessage],
+    ) -> None:
+        """Attach a per-reply selection button, defaulting to the first reply.
+
+        Each reply gets a "Continue from this" button in its footer, carrying a
+        radio icon (filled for the selected reply, empty for the rest) so the
+        set reads as a mutually exclusive "pick one". Clicking a reply's button
+        selects it: its message's user is relabeled with the ``Selected: ``
+        prefix (so it -- and only it -- serializes as the committed reply) while
+        the others keep their bare label (and stay excluded). The first reply is
+        selected initially.
+
+        Buttons with discrete click events are used rather than a group of
+        toggle widgets: cross-syncing toggle ``value``s relies on watcher
+        ordering that Panel does not guarantee (a programmatic reset can race a
+        queued user event), which made selection unreliable. A click handler
+        instead recomputes the whole group's state from a single selected index,
+        so exactly one reply is always marked.
+
+        Args:
+            reply_messages: The candidate reply messages, one per model, in
+                model order.
+        """
+        buttons: list[pmui.Button] = []
+
+        def _select(index: int) -> None:
+            # Relabel so only the chosen reply serializes as the committed
+            # reply; the others keep their bare label and stay excluded.
+            for position, message in enumerate(reply_messages):
+                label = self._labels[position]
+                message.user = (
+                    f"{_SELECTED_PREFIX}{label}" if position == index else label
+                )
+            # Recompute every button's icon from the single selected index, so
+            # exactly one shows as filled regardless of event ordering.
+            for position, button in enumerate(buttons):
+                button.icon = (
+                    "radio_button_checked"
+                    if position == index
+                    else "radio_button_unchecked"
+                )
+
+        def _make_handler(index: int) -> Any:
+            def _on_click(event: Any) -> None:
+                _select(index)
+
+            return _on_click
+
+        # The first reply is selected by default. The initial state is baked
+        # into construction (the first message relabeled and its button created
+        # already checked) rather than applied afterward via ``_select(0)``: a
+        # post-construction icon update can race the button's mounting, which
+        # intermittently left the default selection unmarked.
+        for index, message in enumerate(reply_messages):
+            is_selected = index == 0
+            message.user = (
+                f"{_SELECTED_PREFIX}{self._labels[index]}"
+                if is_selected
+                else self._labels[index]
+            )
+            button = pmui.Button(
+                label="Continue from this",
+                icon="radio_button_checked"
+                if is_selected
+                else "radio_button_unchecked",
+                variant="text",
+                on_click=_make_handler(index),
+                # No margin so the button lines up with the reply text above it.
+                margin=0,
+                sizing_mode="fixed",
+            )
+            buttons.append(button)
+            message.footer_objects = [button]
+
+        # Record the round so its buttons can be hidden once a later round is
+        # sent (and shown again if that later round is undone), then apply the
+        # initial visibility.
+        self._rounds.append((reply_messages, buttons))
+        self._update_button_visibility()
+
+    def _update_button_visibility(self, *events: Any) -> None:
+        """Show only the selection buttons of the round at the end of the log.
+
+        A round's buttons are meaningful only while it is the most recent
+        exchange: once the user sends another message, the previous round's
+        choice is settled, so its buttons are hidden; undoing the newer round
+        brings the previous round's buttons back. Rather than track this
+        imperatively, visibility is derived from the chat log (to which
+        ``objects`` is linked): a round's buttons are shown only when its last
+        reply is the very last message in the log.
+
+        Keying on log position (rather than "the latest registered round")
+        makes hiding immediate: the instant the next user message is sent it
+        becomes the last message, so the previous round is no longer at the tail
+        and hides at once -- without waiting for the new round's replies to
+        finish streaming (the new round is not registered until then).
+
+        Args:
+            *events: The parameter-change event(s) from the ``objects`` watcher
+                (unused; the log is read directly).
+        """
+        objects = self._chat_interface.objects
+        present = set(id(message) for message in objects)
+
+        # Drop rounds whose messages are no longer in the log (e.g. undone or
+        # cleared), so ``_rounds`` doesn't grow without bound.
+        self._rounds = [
+            (messages, buttons)
+            for messages, buttons in self._rounds
+            if all(id(message) in present for message in messages)
+        ]
+
+        # A round's buttons are visible only when its last reply sits at the end
+        # of the log, i.e. nothing has been sent after it.
+        last_object = objects[-1] if objects else None
+        for messages, buttons in self._rounds:
+            visible = bool(messages) and messages[-1] is last_object
+            for button in buttons:
+                button.visible = visible
+
+    def _serialize_history(self, instance: pmui.ChatInterface) -> list[dict[str, str]]:
+        """Serialize the conversation for prompting, dropping unselected replies.
+
+        Every model's reply is labeled with its (bare) model label while it is a
+        candidate; the selected reply is relabeled with the ``Selected: `` prefix
+        (see :meth:`_attach_selection_controls`). Excluding the bare labels
+        therefore drops exactly the unselected candidates, while the selected
+        reply -- whose label now carries the prefix -- is kept and, not being the
+        user, serialized as an assistant turn.
+
+        Args:
+            instance: The chat interface to read the conversation from.
+
+        Returns:
+            The conversation in ``[{"role", "content"}]`` form.
+        """
+        return _serialize(
+            instance,
+            # Drop the help user (the selection controls) and every unselected
+            # candidate (bare model labels). Selected replies carry the
+            # ``Selected: `` prefix and so are not excluded.
+            exclude_users=["help", *self._labels],
+            # Everything that isn't the user role (i.e. the selected replies)
+            # maps to the assistant role.
+            default_role="assistant",
+        )
+
+
+def _serialize(instance: pmui.ChatInterface, **kwargs: Any) -> list[dict[str, str]]:
+    """Serialize a chat interface's log into transformers message form.
+
+    Wraps :meth:`ChatInterface.serialize` with the label-prefix suppression
+    every caller here needs: ``_click_send`` wraps the typed text in a
+    ``Markdown`` pane, so a message's object is a ``Viewable`` rather than a bare
+    string, and by default the serializer prefixes such objects with their label
+    (e.g. ``"Hi"`` becomes ``Markdown='Hi'``), which would corrupt the prompt
+    fed to the chat template.
+
+    Args:
+        instance: The chat interface to serialize.
+        **kwargs: Additional keyword arguments forwarded to ``serialize`` (e.g.
+            ``exclude_users`` or ``default_role``).
+
+    Returns:
+        The conversation in ``[{"role", "content"}]`` form.
+    """
+    return instance.serialize(
+        format="transformers",
+        prefix_with_viewable_label=False,
+        prefix_with_container_label=False,
+        **kwargs,
+    )
+
+
+async def _aiter(iterator: Iterator[str]) -> Any:
+    """Consume a blocking iterator off the event loop, yielding its items.
+
+    :meth:`Model.stream_chat` returns a synchronous generator whose iteration
+    blocks (each step waits on the model's next token). Advancing it directly in
+    an async callback would stall the event loop and freeze the UI, so each step
+    is run in a worker thread via :func:`asyncio.to_thread`.
+
+    Args:
+        iterator: The blocking iterator to consume.
+
+    Yields:
+        Each item produced by the iterator, in order.
+    """
+    # A unique sentinel marks exhaustion: ``StopIteration`` can't cross a thread
+    # boundary through a future, so the worker returns this instead.
+    done = object()
+
+    def _next() -> Any:
+        try:
+            return next(iterator)
+        except StopIteration:
+            return done
+
+    while True:
+        item = await asyncio.to_thread(_next)
+        if item is done:
+            break
+        yield item

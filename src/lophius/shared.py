@@ -6,6 +6,29 @@ from __future__ import annotations
 import asyncio
 from collections.abc import Callable
 
+# A selection of Material design primary (500) colors, used throughout the UI to
+# give distinct elements their own recognizable hue (e.g. each headline
+# statistic in a model view, and each model in a multi-model chat).
+_MATERIAL_COLORS: dict[str, str] = {
+    "red": "#f44336",
+    "pink": "#e91e63",
+    "purple": "#9c27b0",
+    "deep_purple": "#673ab7",
+    "indigo": "#3f51b5",
+    "blue": "#2196f3",
+    "light_blue": "#03a9f4",
+    "cyan": "#00bcd4",
+    "teal": "#009688",
+    "green": "#4caf50",
+    "light_green": "#8bc34a",
+    "lime": "#afb42b",
+    "amber": "#ffc107",
+    "orange": "#ff9800",
+    "deep_orange": "#ff5722",
+    "brown": "#795548",
+    "blue_grey": "#607d8b",
+}
+
 # The overall pinned height (in pixels) of a top-level Lophius viewer. Shared by
 # every viewer (model, models, prompts, and chat) so they render at a
 # consistent height. It is pinned so a viewer doesn't collapse and re-expand as
