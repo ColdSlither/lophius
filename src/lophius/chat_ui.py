@@ -84,6 +84,57 @@ def _model_labels(models: list[Model]) -> list[str]:
     return labels
 
 
+def _model_color(index: int) -> str:
+    """Return the hex color for the model at ``index``.
+
+    Args:
+        index: The model's position (0 for the sole model in a single-model
+            chat).
+
+    Returns:
+        A hex color string, cycling through the palette when there are more
+        models than colors.
+    """
+    key = _MODEL_COLOR_KEYS[index % len(_MODEL_COLOR_KEYS)]
+    return _MATERIAL_COLORS[key]
+
+
+def _model_color_css(count: int) -> str:
+    """Generate CSS coloring each model's reply name label by its model.
+
+    Each reply message is tagged with a per-model ``model-<index>`` CSS class
+    (see where the reply messages are created); this emits one rule per model
+    coloring the name label of messages carrying that class. The rule is
+    injected into every message's shadow root via the shared ``message_params``
+    stylesheets, and only takes effect on the messages actually tagged. Used by
+    both the single- and multi-model viewers so a model's label is colored
+    identically in each.
+
+    Args:
+        count: The number of models (and hence per-model color rules) to emit.
+
+    Returns:
+        A CSS string injected into every message's shadow root.
+    """
+    # The message's user name is rendered as a Material caption
+    # (``.MuiTypography-caption``); there is no name-specific class. Scoping each
+    # rule to the per-model ``model-<index>`` message class keeps it from
+    # touching any other caption, and with the timestamp and avatar hidden the
+    # name is the only caption left in a reply message.
+    rules: list[str] = []
+    for index in range(count):
+        color = _model_color(index)
+        # Emit both the ``:host`` form (class on the shadow host) and the
+        # descendant form (class on an element inside the tree), so the rule
+        # applies whichever way the ``model-<index>`` class lands.
+        rules.append(
+            f":host(.model-{index}) .MuiTypography-caption, "
+            f".model-{index} .MuiTypography-caption "
+            f"{{ color: {color}; font-weight: 600; }}"
+        )
+    return "\n".join(rules)
+
+
 class _BaseChatViewer(Viewer):
     """Shared scaffolding for the single- and multi-model chat viewers.
 
@@ -394,6 +445,36 @@ class ModelChatViewer(_BaseChatViewer):
         # the reply still serializes as an assistant turn for the next prompt.
         self._chat_interface.callback_user = self._label
 
+        # Color the model's label with the first palette color, matching how a
+        # multi-model chat colors its models, for visual consistency. The rule
+        # targets messages tagged ``model-0``; the reply messages are created
+        # internally by the callback machinery, so they are tagged via an
+        # ``objects`` watcher (see ``_tag_reply_messages``).
+        self._chat_interface.message_params = {
+            **self._chat_interface.message_params,
+            "stylesheets": [
+                *self._chat_interface.message_params["stylesheets"],
+                _model_color_css(1),
+            ],
+        }
+        self._chat_interface.param.watch(self._tag_reply_messages, "objects")
+
+    def _tag_reply_messages(self, *events: Any) -> None:
+        """Tag the model's reply messages so their label is colored.
+
+        Runs whenever the log changes (the ``objects`` watcher), adding the
+        ``model-0`` CSS class to every reply message (those whose user is the
+        model's label) so the color rule injected in ``__init__`` applies.
+        Re-tagging an already-tagged message is a harmless no-op.
+
+        Args:
+            *events: The parameter-change event(s) from the ``objects`` watcher
+                (unused; the log is read directly).
+        """
+        for message in self._chat_interface.objects:
+            if message.user == self._label and "model-0" not in message.css_classes:
+                message.css_classes = [*message.css_classes, "model-0"]
+
     def _respond(
         self,
         contents: str,
@@ -476,7 +557,7 @@ class ModelsChatViewer(_BaseChatViewer):
             **self._chat_interface.message_params,
             "stylesheets": [
                 *self._chat_interface.message_params["stylesheets"],
-                self._model_color_css(),
+                _model_color_css(len(self._labels)),
             ],
         }
 
@@ -485,54 +566,6 @@ class ModelsChatViewer(_BaseChatViewer):
         # are added (a new round hides the previous round's buttons) or removed
         # (undoing a round restores the previous round's buttons).
         self._chat_interface.param.watch(self._update_button_visibility, "objects")
-
-    def _model_color(self, index: int) -> str:
-        """Return the hex color for the model at ``index``.
-
-        Args:
-            index: The model's position in the collection.
-
-        Returns:
-            A hex color string, cycling through the palette when there are more
-            models than colors.
-        """
-        key = _MODEL_COLOR_KEYS[index % len(_MODEL_COLOR_KEYS)]
-        return _MATERIAL_COLORS[key]
-
-    def _model_color_css(self) -> str:
-        """Generate CSS coloring each model's reply name label by its model.
-
-        Each reply message is tagged with a per-model ``model-<index>`` CSS
-        class (see :meth:`_respond`); this emits one rule per model coloring the
-        name label of messages carrying that class. The rule is injected into
-        every message's shadow root via the shared ``message_params``
-        stylesheets, and only takes effect on the messages actually tagged.
-
-        Returns:
-            A CSS string injected into every message's shadow root.
-        """
-        # Each model gets a class ``model-<index>`` and a matching rule coloring
-        # its name label; both the ``:host`` form (class on the shadow host) and
-        # the descendant form are emitted so whichever the message applies takes
-        # effect.
-        # The message's user name is rendered as a Material caption
-        # (``.MuiTypography-caption``); there is no name-specific class. Scoping
-        # each rule to the per-model ``model-<index>`` message class (set on the
-        # message host, matched via ``:host``) keeps it from touching any other
-        # caption, and with the timestamp and avatar hidden the name is the only
-        # caption left in a reply message.
-        rules: list[str] = []
-        for index in range(len(self._labels)):
-            color = self._model_color(index)
-            # Emit both the ``:host`` form (class on the shadow host) and the
-            # descendant form (class on an element inside the tree), so the rule
-            # applies whichever way the ``model-<index>`` class lands.
-            rules.append(
-                f":host(.model-{index}) .MuiTypography-caption, "
-                f".model-{index} .MuiTypography-caption "
-                f"{{ color: {color}; font-weight: 600; }}"
-            )
-        return "\n".join(rules)
 
     async def _respond(
         self,
