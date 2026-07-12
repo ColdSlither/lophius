@@ -18,6 +18,7 @@ dependencies = [
     "panel-material-ui~=0.12",
     "torch",  # version deliberately unspecified
     "torchvision",  # version deliberately unspecified
+    "tqdm~=4.68",
     "transformers[kernels]~=5.12",
 ]
 

@@ -4,16 +4,18 @@
 from __future__ import annotations
 
 import copy
+import math
 import os
 from collections import Counter
 from collections.abc import Callable, Iterator
-from contextlib import suppress
+from contextlib import contextmanager, suppress
 from threading import Thread
-from typing import Any, Iterable, cast, overload
+from typing import TYPE_CHECKING, Any, Iterable, cast, overload
 
 import torch
 from panel.viewable import Viewer
 from torch.nn import Module, ModuleList
+from tqdm.auto import tqdm
 
 # These symbols are imported from their defining submodules rather than from the
 # top-level ``transformers`` package. At runtime ``transformers`` replaces itself
@@ -33,6 +35,15 @@ from transformers.tokenization_utils_base import (
     BatchEncoding,
     PreTrainedTokenizerBase,
 )
+
+from .prompts import Prompts
+from .shared import _free_memory, _is_oom_error
+
+if TYPE_CHECKING:
+    # Imported for annotations only. At runtime ``generate`` imports these
+    # lazily from ``outputs`` (which imports :class:`Model` from this module),
+    # so a top-level import here would create a circular import.
+    from .outputs import Generation, Output
 
 # Substrings used to heuristically classify modules by their role. These two
 # are used by :class:`Model` itself (to enumerate attention and normalization
@@ -85,6 +96,87 @@ def _model_class(
         return AutoModelForImageTextToText
     else:
         return AutoModelForCausalLM
+
+
+# The label used for the implicit, sole prompt group when the caller passes the
+# prompts in one of the ungrouped forms (a string, a list, or a ``Prompts``)
+# rather than the labeled ``dict`` form. An empty label signals that no real
+# prompt groups exist.
+_DEFAULT_PROMPT_GROUP = ""
+
+
+def _normalize_prompts(
+    prompts: str | list[str] | Prompts | dict[str, str | list[str] | Prompts],
+) -> list[tuple[str, str]]:
+    """Flatten a prompts specification into ``(group, prompt)`` pairs.
+
+    Accepts the several forms of the ``generate`` ``prompts`` argument and
+    reduces them all to a flat list of ``(group_label, prompt_text)`` pairs, so
+    the generation machinery downstream can treat every case uniformly while the
+    group labels are preserved for later faceting in the viewer.
+
+    The ungrouped forms (a single string, a list of strings, or a
+    :class:`Prompts`) are assigned to a single implicit group. The ``dict`` form
+    maps an explicit label to each group. In every case a :class:`Prompts`
+    contributes only its *active* prompts (iterating it yields those), which is
+    the point of its active flag.
+
+    Args:
+        prompts: The prompts to generate for, in any accepted form.
+
+    Returns:
+        A list of ``(group_label, prompt_text)`` pairs, in group order and, for
+        each group, in prompt order. The group label is the empty string for the
+        ungrouped forms.
+
+    Raises:
+        TypeError: If ``prompts`` (or a ``dict`` value) is not one of the
+            accepted forms.
+        ValueError: If no prompts are given, or all prompts are empty/inactive.
+    """
+    # Normalize to a list of ``(label, group)`` entries. The ungrouped forms
+    # fold into a single group with the empty label; the ``dict`` form keeps its
+    # explicit labels. Annotating the entry type keeps the keys a plain ``str``
+    # when the two shapes are unified.
+    labeled_groups: list[tuple[str, str | list[str] | Prompts]]
+    if isinstance(prompts, dict):
+        # ``isinstance`` narrows the value type to ``object``, so cast back to
+        # the validated dict type before reading its items.
+        groups = cast(dict[str, str | list[str] | Prompts], prompts)
+        labeled_groups = list(groups.items())
+    else:
+        labeled_groups = [(_DEFAULT_PROMPT_GROUP, prompts)]
+
+    pairs: list[tuple[str, str]] = []
+    for label, group in labeled_groups:
+        if isinstance(group, str):
+            texts: Iterable[str] = [group]
+        elif isinstance(group, Prompts):
+            # Iterating a ``Prompts`` yields only its active prompts. Snapshot
+            # them into a list so the prompts to generate for are fixed at call
+            # time, immune to any later change to the active flags.
+            texts = list(group)
+        elif isinstance(group, list):
+            texts = group
+        else:
+            raise TypeError(
+                "Each prompt group must be a string, a list of strings, or a "
+                f"Prompts, not {type(group).__name__}."
+            )
+        for text in texts:
+            pairs.append((label, str(text)))
+
+    if not pairs:
+        raise ValueError("No prompts to generate for.")
+
+    return pairs
+
+
+# The largest batch size worth attempting. Beyond roughly this many prompts
+# generation typically stops being memory-bound and becomes compute-bound, so a
+# larger batch buys no throughput; the automatic search never proposes a
+# balanced batch larger than this.
+_MAX_SENSIBLE_BATCH_SIZE = 128
 
 
 class Model:
@@ -308,28 +400,11 @@ class Model:
             ValueError: If the tokenizer does not define a chat template, so the
                 conversation cannot be formatted.
         """
-        if self.chat_template is None:
-            raise ValueError(
-                f"The tokenizer for '{self.source}' has no chat template, so a "
-                "conversation cannot be formatted for chat."
-            )
-
-        # Prepend the system prompt (if any) as a leading ``system`` message, so
-        # it becomes part of the templated conversation. A separate list is
-        # built rather than mutating the caller's ``messages``.
-        conversation = list(messages)
-        if system_prompt:
-            conversation = [{"role": "system", "content": system_prompt}, *conversation]
-
-        # Drop the oldest turns until the rendered prompt fits the context
-        # budget, always keeping the (leading) system prompt so the model's
-        # instructions survive truncation.
-        if max_context_tokens is not None:
-            conversation = self._truncate_to_context(
-                conversation,
-                max_context_tokens,
-                keep_leading=1 if system_prompt else 0,
-            )
+        # Build the (system-prefixed, context-truncated) conversation shared
+        # with ``generate``.
+        conversation = self._build_conversation(
+            messages, system_prompt, max_context_tokens
+        )
 
         # Render the conversation into model inputs via the chat template,
         # appending a generation prompt so the model continues as the assistant.
@@ -412,6 +487,59 @@ class Model:
             del conversation[keep_leading]
         return conversation
 
+    def _build_conversation(
+        self,
+        messages: list[dict[str, str]],
+        system_prompt: str | None,
+        max_context_tokens: int | None,
+    ) -> list[dict[str, str]]:
+        """Assemble the conversation fed to the chat template.
+
+        Shared by :meth:`stream_chat` and :meth:`generate`: a leading ``system``
+        message is prepended when a system prompt is given, and the oldest turns
+        are dropped (never the system prompt) until the rendered prompt fits
+        ``max_context_tokens``.
+
+        Args:
+            messages: The conversation so far, oldest first.
+            system_prompt: An optional leading system prompt. Ignored when empty
+                or ``None``.
+            max_context_tokens: An optional cap on the number of prompt tokens.
+                Ignored when ``None``.
+
+        Returns:
+            The (possibly truncated) conversation, with any system prompt
+            prepended.
+
+        Raises:
+            ValueError: If the tokenizer does not define a chat template, so the
+                conversation cannot be formatted.
+        """
+        if self.chat_template is None:
+            raise ValueError(
+                f"The tokenizer for '{self.source}' has no chat template, so a "
+                "conversation cannot be formatted for chat."
+            )
+
+        # Prepend the system prompt (if any) as a leading ``system`` message, so
+        # it becomes part of the templated conversation. A separate list is
+        # built rather than mutating the caller's ``messages``.
+        conversation = list(messages)
+        if system_prompt:
+            conversation = [{"role": "system", "content": system_prompt}, *conversation]
+
+        # Drop the oldest turns until the rendered prompt fits the context
+        # budget, always keeping the (leading) system prompt so the model's
+        # instructions survive truncation.
+        if max_context_tokens is not None:
+            conversation = self._truncate_to_context(
+                conversation,
+                max_context_tokens,
+                keep_leading=1 if system_prompt else 0,
+            )
+
+        return conversation
+
     def _prompt_length(self, conversation: list[dict[str, str]]) -> int:
         """Return the token count of the templated prompt for a conversation.
 
@@ -432,6 +560,413 @@ class Model:
             ),
         )
         return len(token_ids)
+
+    def __call__(
+        self,
+        prompts: str | list[str] | Prompts | dict[str, str | list[str] | Prompts],
+        system_prompt: str | None = None,
+        return_logits: bool = False,
+        return_hidden_states: bool = False,
+        return_attentions: bool = False,
+        batch_size: int | None = None,
+        generation_kwargs: dict[str, Any] | None = None,
+        show_progress: bool = True,
+    ) -> Output:
+        """Alias for :meth:`generate`, so a model can be called directly.
+
+        Calling ``model(prompts, ...)`` is exactly equivalent to
+        ``model.generate(prompts, ...)``; see :meth:`generate` for the full
+        description of the arguments and the returned :class:`Output`.
+        """
+        return self.generate(
+            prompts,
+            system_prompt=system_prompt,
+            return_logits=return_logits,
+            return_hidden_states=return_hidden_states,
+            return_attentions=return_attentions,
+            batch_size=batch_size,
+            generation_kwargs=generation_kwargs,
+            show_progress=show_progress,
+        )
+
+    def generate(
+        self,
+        prompts: str | list[str] | Prompts | dict[str, str | list[str] | Prompts],
+        system_prompt: str | None = None,
+        return_logits: bool = False,
+        return_hidden_states: bool = False,
+        return_attentions: bool = False,
+        batch_size: int | None = None,
+        generation_kwargs: dict[str, Any] | None = None,
+        show_progress: bool = True,
+    ) -> Output:
+        """Generate completions for one or many prompts, capturing internals.
+
+        Every prompt is wrapped as a single user turn, rendered with the chat
+        template (optionally behind a shared ``system_prompt``), and completed
+        by the model. Unlike :meth:`stream_chat`, this runs to completion (no
+        streaming) and returns a rich :class:`Output` that pairs each prompt
+        with its completion and, when requested, the internal signals produced
+        along the way (logits, hidden states, and attentions).
+
+        Prompts may be given as a single string, a list of strings, a
+        :class:`Prompts` (only its active prompts are used), or a ``dict``
+        mapping group labels to any of those. The group labels are retained in
+        the :class:`Output` so the viewer can distinguish prompt groups.
+
+        Prompts are processed in batches. Unless a ``batch_size`` is given
+        explicitly, the batch size is discovered automatically: the prompts are
+        split into as few batches as keep the (balanced) batch size sensible,
+        and the batch count is increased -- shrinking every batch evenly -- only
+        when a batch runs out of memory, down to a batch of one. Splitting into
+        equal batches (rather than a large first batch and a small remainder)
+        avoids an oversized batch becoming compute-bound and slowing the whole
+        run (see :meth:`_auto_batched_generate`).
+
+        Args:
+            prompts: The prompts to generate for, in any of the forms above.
+            system_prompt: An optional system prompt prepended to every prompt.
+            return_logits: Whether to capture per-step logits.
+            return_hidden_states: Whether to capture per-layer hidden states.
+            return_attentions: Whether to capture per-layer attention weights.
+                This forces the eager attention implementation, which is slower
+                and more memory-hungry, since the fused kernels do not expose
+                their weights.
+            batch_size: An explicit batch size. When ``None`` (the default) the
+                batch size is discovered automatically.
+            generation_kwargs: Optional keyword arguments forwarded to
+                ``generate`` (e.g. ``max_new_tokens`` or ``temperature``). A
+                default ``max_new_tokens`` is applied only when not overridden.
+            show_progress: Whether to display a progress bar over the prompts.
+
+        Returns:
+            An :class:`Output` holding this model, the resolved generation
+            settings, and one :class:`Generation` per prompt.
+
+        Raises:
+            ValueError: If no prompts are given, if ``batch_size`` is not
+                positive, if the tokenizer does not left-pad, or if the
+                tokenizer has no chat template.
+        """
+        # Imported lazily to break the circular import: ``outputs`` imports
+        # ``Model`` from this module for its stored reference and annotations.
+        from .outputs import Output
+
+        if batch_size is not None and batch_size < 1:
+            raise ValueError("'batch_size' must be a positive integer.")
+
+        # The result-slicing in ``Generation._from_batch`` assumes left-padding
+        # throughout: it relies on every prompt in a batch being right-aligned
+        # so that generation begins at the same column and the last prompt
+        # position is the same column for every sequence. ``_configure_tokenizer``
+        # sets this, but the user may have changed it, so fail loudly rather
+        # than silently slice the wrong positions.
+        if self.tokenizer.padding_side != "left":
+            raise ValueError(
+                "generate() requires a left-padding tokenizer (padding_side == "
+                f"'left'), but it is '{self.tokenizer.padding_side}'. Batched "
+                "generation and its output slicing depend on left-padding."
+            )
+
+        # Flatten every accepted prompt form into ``(group, prompt)`` pairs,
+        # honoring the active flag of any ``Prompts``.
+        pairs = _normalize_prompts(prompts)
+
+        # A sensible default cap on the completion length, applied only when the
+        # caller has not specified one. The remaining generation kwargs are
+        # resolved once and stored on the ``Output`` so it records exactly how
+        # it was produced (see the circular-reference note in the design).
+        resolved_generation_kwargs: dict[str, Any] = {"max_new_tokens": 512}
+        resolved_generation_kwargs.update(generation_kwargs or {})
+
+        with self._eager_attention(return_attentions):
+            if batch_size is not None:
+                # An explicit size is honored literally -- fixed-size chunks,
+                # with no rebalancing and no out-of-memory search.
+                generations = self._run_all_batches(
+                    pairs,
+                    batch_size,
+                    system_prompt,
+                    return_logits,
+                    return_hidden_states,
+                    return_attentions,
+                    resolved_generation_kwargs,
+                    show_progress,
+                )
+                used_batch_size = batch_size
+            else:
+                generations, used_batch_size = self._auto_batched_generate(
+                    pairs,
+                    system_prompt,
+                    return_logits,
+                    return_hidden_states,
+                    return_attentions,
+                    resolved_generation_kwargs,
+                    show_progress,
+                )
+
+        return Output(
+            model=self,
+            generations=generations,
+            system_prompt=system_prompt,
+            has_logits=return_logits,
+            has_hidden_states=return_hidden_states,
+            has_attentions=return_attentions,
+            generation_kwargs=resolved_generation_kwargs,
+            batch_size=used_batch_size,
+        )
+
+    @contextmanager
+    def _eager_attention(self, enabled: bool) -> Iterator[None]:
+        """Temporarily switch to eager attention when capturing attentions.
+
+        The fused attention kernels (SDPA, flash attention) do not return their
+        weights, so capturing attentions requires the eager implementation. This
+        context manager sets it for the duration of a capturing run and restores
+        the original implementation afterwards, so the model's normal (faster)
+        implementation is left in place for everything else. It is a no-op when
+        ``enabled`` is false.
+
+        Args:
+            enabled: Whether to switch to eager attention. When false the
+                context manager does nothing, leaving the model's attention
+                implementation untouched.
+
+        Yields:
+            Nothing; the switch is active for the duration of the ``with`` body.
+        """
+        if not enabled:
+            yield
+            return
+
+        previous = self.attention_implementation
+        # ``set_attn_implementation`` is the supported way to switch a loaded
+        # model's attention backend; guarded because not every model exposes it.
+        with suppress(Exception):
+            self.model.set_attn_implementation("eager")
+        try:
+            yield
+        finally:
+            if previous is not None:
+                with suppress(Exception):
+                    self.model.set_attn_implementation(previous)
+
+    def _auto_batched_generate(
+        self,
+        pairs: list[tuple[str, str]],
+        system_prompt: str | None,
+        return_logits: bool,
+        return_hidden_states: bool,
+        return_attentions: bool,
+        generation_kwargs: dict[str, Any],
+        show_progress: bool,
+    ) -> tuple[list[Generation], int]:
+        """Generate for every prompt, discovering a usable batch size.
+
+        The search is parameterized by ``k``, the *number of batches*, rather
+        than the batch size directly. For a given ``k`` every batch is the
+        *balanced* size ``ceil(num_prompts / k)``, so no single batch is
+        needlessly larger than the rest -- an unbalanced split (e.g. 64 + 36 for
+        100 prompts) risks making the oversized first batch compute-bound and
+        thus slower overall than a balanced one (50 + 50) with the same batch
+        count. Fewer batches means less overhead, so it starts from the smallest
+        ``k`` whose balanced size is sensible, attempts a full pass at that
+        size, and -- only on an out-of-memory error -- increases ``k`` by one
+        (shrinking every batch) and retries the whole pass. Because every batch
+        in a pass is the same balanced size, the first batch is representative,
+        so a pass that clears its first batch clears them all; the search
+        therefore settles quickly.
+
+        Args:
+            pairs: The ``(group, prompt)`` pairs to generate for.
+            system_prompt: An optional system prompt prepended to every prompt.
+            return_logits: Whether to capture logits.
+            return_hidden_states: Whether to capture hidden states.
+            return_attentions: Whether to capture attentions.
+            generation_kwargs: The resolved keyword arguments for ``generate``.
+            show_progress: Whether to display a progress bar over the prompts.
+
+        Returns:
+            A ``(generations, batch_size)`` tuple: one :class:`Generation` per
+            prompt and the balanced batch size that succeeded.
+
+        Raises:
+            torch.cuda.OutOfMemoryError: If even a single-prompt batch exhausts
+                memory.
+        """
+        num_prompts = len(pairs)
+        # Start with the fewest batches whose balanced size doesn't exceed the
+        # sensible maximum: the smallest ``k`` with ``ceil(N / k) <= max``.
+        num_batches = max(1, math.ceil(num_prompts / _MAX_SENSIBLE_BATCH_SIZE))
+        while True:
+            # The balanced batch size for splitting ``N`` prompts into ``k``.
+            size = math.ceil(num_prompts / num_batches)
+            try:
+                return (
+                    self._run_all_batches(
+                        pairs,
+                        size,
+                        system_prompt,
+                        return_logits,
+                        return_hidden_states,
+                        return_attentions,
+                        generation_kwargs,
+                        show_progress,
+                    ),
+                    size,
+                )
+            except Exception as error:
+                # A genuine error, or a single prompt that still won't fit, is
+                # fatal; only memory pressure with room left to shrink retries.
+                if not _is_oom_error(error) or size == 1:
+                    raise
+                # Free the failed pass's memory and split into one more batch,
+                # which lowers the balanced size, before retrying the pass.
+                _free_memory()
+                num_batches += 1
+
+    def _run_all_batches(
+        self,
+        pairs: list[tuple[str, str]],
+        batch_size: int,
+        system_prompt: str | None,
+        return_logits: bool,
+        return_hidden_states: bool,
+        return_attentions: bool,
+        generation_kwargs: dict[str, Any],
+        show_progress: bool,
+    ) -> list[Generation]:
+        """Run one full pass over the prompts in fixed-size batches.
+
+        The prompts are processed in consecutive chunks of ``batch_size`` (the
+        last chunk may be smaller). Any out-of-memory error is left to
+        propagate so the caller's search can back off; a fresh progress bar
+        spans the pass, so a retried pass simply starts a new bar.
+
+        Args:
+            pairs: The ``(group, prompt)`` pairs to generate for.
+            batch_size: The number of prompts per batch.
+            system_prompt: An optional system prompt prepended to every prompt.
+            return_logits: Whether to capture logits.
+            return_hidden_states: Whether to capture hidden states.
+            return_attentions: Whether to capture attentions.
+            generation_kwargs: The resolved keyword arguments for ``generate``.
+            show_progress: Whether to display a progress bar over the prompts.
+
+        Returns:
+            One :class:`Generation` per prompt, in order.
+        """
+        generations: list[Generation] = []
+        progress = tqdm(
+            total=len(pairs),
+            disable=not show_progress,
+            desc=f"Generating ({self.source})",
+            unit="prompt",
+        )
+        try:
+            for start in range(0, len(pairs), batch_size):
+                batch = pairs[start : start + batch_size]
+                generations.extend(
+                    self._run_batch(
+                        batch,
+                        system_prompt,
+                        return_logits,
+                        return_hidden_states,
+                        return_attentions,
+                        generation_kwargs,
+                    )
+                )
+                progress.update(len(batch))
+        finally:
+            progress.close()
+
+        return generations
+
+    def _run_batch(
+        self,
+        batch: list[tuple[str, str]],
+        system_prompt: str | None,
+        return_logits: bool,
+        return_hidden_states: bool,
+        return_attentions: bool,
+        generation_kwargs: dict[str, Any],
+    ) -> list[Generation]:
+        """Run generation for a single batch and slice the results per prompt.
+
+        Each prompt is wrapped as a lone user turn and rendered with the chat
+        template; the batch is left-padded (as the tokenizer is configured) and
+        generated in one call with ``return_dict_in_generate`` so the requested
+        internals come back alongside the sequences. The batched result is then
+        split into one :class:`Generation` per prompt.
+
+        Args:
+            batch: The ``(group, prompt)`` pairs to generate for.
+            system_prompt: An optional system prompt prepended to every prompt.
+            return_logits: Whether to capture logits.
+            return_hidden_states: Whether to capture hidden states.
+            return_attentions: Whether to capture attentions.
+            generation_kwargs: The resolved keyword arguments for ``generate``.
+
+        Returns:
+            One :class:`Generation` per prompt in ``batch``, in order.
+        """
+        # Imported lazily to break the circular import (see ``generate``).
+        from .outputs import Generation
+
+        # Render each prompt as a single user turn through the shared
+        # conversation builder, so the system prompt is prepended exactly as in
+        # ``stream_chat``. No context truncation is applied: a prompt is a
+        # single turn, so truncation could only discard the prompt itself.
+        rendered = [
+            self.tokenizer.apply_chat_template(
+                self._build_conversation(
+                    [{"role": "user", "content": prompt}],
+                    system_prompt,
+                    max_context_tokens=None,
+                ),
+                add_generation_prompt=True,
+                tokenize=False,
+            )
+            for _group, prompt in batch
+        ]
+
+        # Tokenize the whole batch at once. The tokenizer left-pads (see
+        # ``_configure_tokenizer``), so every sequence is right-aligned and the
+        # generated tokens start at the same column across the batch.
+        inputs = cast(
+            BatchEncoding,
+            self.tokenizer(
+                cast(list[str], rendered),
+                return_tensors="pt",
+                padding=True,
+                add_special_tokens=False,
+            ),
+        ).to(self.model.device)
+
+        kwargs: dict[str, Any] = dict(generation_kwargs)
+        kwargs.update(inputs)
+        kwargs["return_dict_in_generate"] = True
+        kwargs["output_logits"] = return_logits
+        kwargs["output_hidden_states"] = return_hidden_states
+        kwargs["output_attentions"] = return_attentions
+
+        # Inference only: disable autograd so no computation graph is retained,
+        # which both speeds generation up and avoids holding activations alive.
+        with torch.inference_mode():
+            result = cast(Callable[..., Any], self.model.generate)(**kwargs)
+
+        # The number of prompt columns (all sequences share it after padding),
+        # used to separate prompt tokens from generated ones when slicing.
+        prompt_length = int(inputs["input_ids"].shape[1])
+
+        return Generation._from_batch(
+            batch=batch,
+            result=result,
+            input_ids=inputs["input_ids"],
+            attention_mask=inputs["attention_mask"],
+            prompt_length=prompt_length,
+            tokenizer=self.tokenizer,
+        )
 
     @property
     def chat(self) -> Viewer:

@@ -4,7 +4,10 @@
 from __future__ import annotations
 
 import asyncio
+import gc
 from collections.abc import Callable
+
+import torch
 
 # A selection of Material design primary (500) colors, used throughout the UI to
 # give distinct elements their own recognizable hue (e.g. each headline
@@ -67,3 +70,38 @@ def _defer(callback: Callable[[], None]) -> None:
         return
 
     loop.call_soon(callback)
+
+
+def _is_oom_error(error: BaseException) -> bool:
+    """Determine whether an exception signals an out-of-memory condition.
+
+    A CUDA OOM raises the typed :class:`torch.cuda.OutOfMemoryError`, but other
+    backends (and some code paths) raise a plain :class:`RuntimeError` whose
+    message mentions running out of memory. Both are recognized so callers can
+    back off (e.g. retry with a smaller batch) rather than fail outright.
+
+    Args:
+        error: The exception to classify.
+
+    Returns:
+        ``True`` if the error indicates an out-of-memory condition.
+    """
+    if isinstance(error, torch.cuda.OutOfMemoryError):
+        return True
+    return isinstance(error, RuntimeError) and "out of memory" in str(error).lower()
+
+
+def _free_memory() -> None:
+    """Release cached memory back to the system.
+
+    Collects garbage so any unreferenced tensors are dropped, empties the CUDA
+    caching allocator so the freed blocks stop being reserved and become
+    available again, then collects once more. The garbage collection is
+    deliberately run both *before and after* ``empty_cache``: ``gc.collect`` is
+    not idempotent, and in practice a second pass after the cache is emptied is
+    needed to reliably reclaim the memory.
+    """
+    gc.collect()
+    if torch.cuda.is_available():
+        torch.cuda.empty_cache()
+    gc.collect()
