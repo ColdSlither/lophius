@@ -40,6 +40,14 @@
 }
 
 /*
+ * Let table cells wrap their content across multiple lines.
+ */
+.tabulator-cell {
+    white-space: normal !important;
+    word-break: break-word;
+}
+
+/*
  * Disable the tab navigation animations: the sliding active-tab indicator and
  * the click ripple. Both look sluggish here, so switch tabs instantly instead.
  */

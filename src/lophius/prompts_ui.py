@@ -126,10 +126,17 @@ class PromptsViewer(Viewer):
 
         # One row per prompt, in order, so the row index matches the prompt's
         # index in the underlying ``Prompts`` (used when writing edits back).
+        flagged = prompts.flagged_prompts
         dataframe = pd.DataFrame(
-            prompts.flagged_prompts,
-            columns=["prompt", "active"],
+            {
+                "prompt": [prompt for prompt, _active in flagged],
+                "active": [active for _prompt, active in flagged],
+            }
         )
+
+        # Display labels for the columns, kept separate from the (stable) column
+        # keys used everywhere else so the labels can change independently.
+        titles: dict[str, str] = {"prompt": "Prompt", "active": "Active"}
 
         # Render the ``active`` flag as a tick/cross mark. The ``prompt`` column
         # uses the ``textarea`` formatter so long prompts wrap across multiple
@@ -163,6 +170,7 @@ class PromptsViewer(Viewer):
 
         table = pn.widgets.Tabulator(
             dataframe,
+            titles=titles,
             formatters=formatters,
             editors=editors,
             widths=widths,

@@ -1174,9 +1174,24 @@ class ModelViewer(Viewer):
                 row[flag] = bool(getattr(token, flag)) if token is not None else default
             rows.append(row)
 
-        dataframe = pd.DataFrame(
-            rows, columns=["id", "token", *flag_defaults]
-        ).set_index("id")
+        # The row dicts are built in column order (``id``, ``token``, then the
+        # flags), which pandas preserves, so no explicit ``columns`` argument is
+        # needed to order them.
+        dataframe = pd.DataFrame(rows).set_index("id")
+
+        # Display labels for the columns, kept separate from the (stable) column
+        # keys used everywhere else so the labels can change independently. The
+        # flag keys double as ``AddedToken`` attribute names, so they are shown
+        # with a friendlier title.
+        titles: dict[str, str] = {
+            "id": "ID",
+            "token": "Token",
+            "special": "Special",
+            "single_word": "Single word",
+            "lstrip": "Left strip",
+            "rstrip": "Right strip",
+            "normalized": "Normalized",
+        }
 
         # Render the boolean flags as tick/cross marks for readability.
         formatters: dict[str, Any] = {
@@ -1214,6 +1229,7 @@ class ModelViewer(Viewer):
 
         table = pn.widgets.Tabulator(
             dataframe,
+            titles=titles,
             formatters=formatters,
             widths=widths,
             # Stretch columns to fill the table width; columns without an

@@ -35,6 +35,7 @@ from transformers.tokenization_utils_base import (
     BatchEncoding,
     PreTrainedTokenizerBase,
 )
+from transformers.trainer_utils import set_seed
 
 from .prompts import Prompts
 from .shared import _free_memory, _is_oom_error
@@ -177,6 +178,10 @@ def _normalize_prompts(
 # larger batch buys no throughput; the automatic search never proposes a
 # balanced batch larger than this.
 _MAX_SENSIBLE_BATCH_SIZE = 128
+
+# The fixed seed applied at the start of every ``generate`` call, so that
+# generation is reproducible across calls (see ``Model.generate``).
+_GENERATION_SEED = 0
 
 
 class Model:
@@ -623,15 +628,26 @@ class Model:
         avoids an oversized batch becoming compute-bound and slowing the whole
         run (see :meth:`_auto_batched_generate`).
 
+        Hidden states and attentions come entirely from the prefill step (the
+        forward pass over the prompt), so when either is requested they are
+        captured in a separate pass capped at a single new token. Capturing them
+        during the full-length completion instead would retain a tensor for
+        every generated position and almost certainly exhaust memory. Logits, by
+        contrast, are captured during the main completion, as they are needed
+        for every generated token.
+
         Args:
             prompts: The prompts to generate for, in any of the forms above.
             system_prompt: An optional system prompt prepended to every prompt.
-            return_logits: Whether to capture per-step logits.
-            return_hidden_states: Whether to capture per-layer hidden states.
-            return_attentions: Whether to capture per-layer attention weights.
-                This forces the eager attention implementation, which is slower
-                and more memory-hungry, since the fused kernels do not expose
-                their weights.
+            return_logits: Whether to capture per-step logits, over the whole
+                completion.
+            return_hidden_states: Whether to capture the first-token hidden
+                states, from a separate single-token prefill pass.
+            return_attentions: Whether to capture the prompt's attention
+                weights, from a separate single-token prefill pass. This forces
+                the eager attention implementation, which is slower and more
+                memory-hungry, since the fused kernels do not expose their
+                weights.
             batch_size: An explicit batch size. When ``None`` (the default) the
                 batch size is discovered automatically.
             generation_kwargs: Optional keyword arguments forwarded to
@@ -679,31 +695,67 @@ class Model:
         resolved_generation_kwargs: dict[str, Any] = {"max_new_tokens": 512}
         resolved_generation_kwargs.update(generation_kwargs or {})
 
-        with self._eager_attention(return_attentions):
-            if batch_size is not None:
-                # An explicit size is honored literally -- fixed-size chunks,
-                # with no rebalancing and no out-of-memory search.
-                generations = self._run_all_batches(
-                    pairs,
-                    batch_size,
-                    system_prompt,
-                    return_logits,
-                    return_hidden_states,
-                    return_attentions,
-                    resolved_generation_kwargs,
-                    show_progress,
-                )
-                used_batch_size = batch_size
-            else:
-                generations, used_batch_size = self._auto_batched_generate(
-                    pairs,
-                    system_prompt,
-                    return_logits,
-                    return_hidden_states,
-                    return_attentions,
-                    resolved_generation_kwargs,
-                    show_progress,
-                )
+        # Fix the seed so generation is fully deterministic, regardless of the
+        # sampling parameters in ``generation_kwargs``. This matters when a
+        # later capturing re-run splices logits into an existing ``Output``:
+        # logits are indexed by generated token, so the re-run must reproduce
+        # the exact same completions for them to line up. (Hidden states and
+        # prompt attentions depend only on the prompt, so they would splice
+        # correctly regardless; seeding also makes the completions themselves
+        # reproducible.) Determinism holds only for a fixed batch size, since
+        # batching can subtly change sampling. ``set_seed`` seeds every relevant
+        # backend (Python, NumPy, and Torch CPU/CUDA), not just Torch.
+        set_seed(_GENERATION_SEED)
+
+        # Generation runs in up to two passes. The primary pass produces the
+        # completions and, if requested, the per-token logits at the full
+        # requested length. Hidden states and attentions are deliberately *not*
+        # captured here: the model returns them for every generated position, so
+        # retaining a long completion's worth would exhaust memory. They come
+        # entirely from the prefill step instead, captured in a second pass
+        # capped at a single new token (see below).
+        generations, used_batch_size = self._generate_pass(
+            pairs,
+            system_prompt,
+            return_logits=return_logits,
+            return_hidden_states=False,
+            return_attentions=False,
+            generation_kwargs=resolved_generation_kwargs,
+            batch_size=batch_size,
+            show_progress=show_progress,
+        )
+
+        # Prefill pass: capture the requested prompt-only signals with a single
+        # new token, then splice them into the primary generations (aligned by
+        # prompt, since these signals depend only on the prompt). This keeps the
+        # heavy hidden-state/attention tensors small regardless of completion
+        # length. Its discovered batch size is discarded -- only the primary
+        # pass's is stored, since that is what a logits re-run must reuse.
+        if return_hidden_states or return_attentions:
+            # Only ``max_new_tokens=1`` matters here. These signals come purely
+            # from the forward pass over the prompt, which no generation kwarg
+            # alters: every kwarg governs token selection, stopping, or caching
+            # -- never the prompt's activations -- and the single generated
+            # token is discarded anyway. So the original kwargs are deliberately
+            # dropped. (The one forward-pass-affecting choice, the attention
+            # implementation, is handled separately by ``_eager_attention``.)
+            prefill_generations, _ = self._generate_pass(
+                pairs,
+                system_prompt,
+                return_logits=False,
+                return_hidden_states=return_hidden_states,
+                return_attentions=return_attentions,
+                generation_kwargs={"max_new_tokens": 1},
+                batch_size=batch_size,
+                show_progress=show_progress,
+            )
+            for generation, prefill in zip(generations, prefill_generations):
+                if return_hidden_states:
+                    generation.first_token_hidden_states = (
+                        prefill.first_token_hidden_states
+                    )
+                if return_attentions:
+                    generation.prompt_attentions = prefill.prompt_attentions
 
         return Output(
             model=self,
@@ -715,6 +767,61 @@ class Model:
             generation_kwargs=resolved_generation_kwargs,
             batch_size=used_batch_size,
         )
+
+    def _generate_pass(
+        self,
+        pairs: list[tuple[str, str]],
+        system_prompt: str | None,
+        return_logits: bool,
+        return_hidden_states: bool,
+        return_attentions: bool,
+        generation_kwargs: dict[str, Any],
+        batch_size: int | None,
+        show_progress: bool,
+    ) -> tuple[list[Generation], int]:
+        """Run one generation pass over all prompts, batched.
+
+        Wraps the batch dispatch shared by the two passes of :meth:`generate`:
+        an explicit ``batch_size`` is honored literally (fixed-size chunks, no
+        search), while ``None`` triggers the automatic balanced-batch search.
+        Eager attention is enabled for the duration only when attentions are
+        being captured, so the fast attention implementation is kept otherwise.
+
+        Args:
+            pairs: The ``(group, prompt)`` pairs to generate for.
+            system_prompt: An optional system prompt prepended to every prompt.
+            return_logits: Whether to capture logits.
+            return_hidden_states: Whether to capture hidden states.
+            return_attentions: Whether to capture attentions.
+            generation_kwargs: The resolved keyword arguments for ``generate``.
+            show_progress: Whether to display a progress bar over the prompts.
+
+        Returns:
+            A ``(generations, batch_size)`` tuple: one :class:`Generation` per
+            prompt and the batch size used.
+        """
+        with self._eager_attention(return_attentions):
+            if batch_size is not None:
+                generations = self._run_all_batches(
+                    pairs,
+                    batch_size,
+                    system_prompt,
+                    return_logits,
+                    return_hidden_states,
+                    return_attentions,
+                    generation_kwargs,
+                    show_progress,
+                )
+                return generations, batch_size
+            return self._auto_batched_generate(
+                pairs,
+                system_prompt,
+                return_logits,
+                return_hidden_states,
+                return_attentions,
+                generation_kwargs,
+                show_progress,
+            )
 
     @contextmanager
     def _eager_attention(self, enabled: bool) -> Iterator[None]:

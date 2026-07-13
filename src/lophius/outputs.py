@@ -3,14 +3,19 @@
 
 from __future__ import annotations
 
-from collections.abc import Iterator
-from typing import Any, cast
+from collections.abc import Iterable, Iterator
+from typing import TYPE_CHECKING, Any, cast
 
 import torch
 from transformers.generation.utils import GenerateDecoderOnlyOutput
 from transformers.tokenization_utils_base import PreTrainedTokenizerBase
 
 from .models import Model
+
+if TYPE_CHECKING:
+    # Imported for annotations only (used in the ``_prompts`` return type, which
+    # mirrors ``Model.generate``'s parameter); not needed at runtime.
+    from .prompts import Prompts
 
 
 class Generation:
@@ -352,3 +357,105 @@ class Output:
     def __iter__(self) -> Iterator[Generation]:
         """Iterate over the generations, in order."""
         return iter(self.generations)
+
+    def _prompts(
+        self,
+    ) -> str | list[str] | Prompts | dict[str, str | list[str] | Prompts]:
+        """Reconstruct the ``prompts`` argument that produced these generations.
+
+        The generations retain each prompt's text and group in their original
+        order (and, since generation groups prompts contiguously by group, that
+        order round-trips faithfully). This rebuilds the value in the form
+        :meth:`Model.generate` accepts: a plain list when there are no groups
+        (the single implicit empty group), or a ``dict`` mapping each group
+        label to its prompts otherwise.
+
+        The return type mirrors :meth:`Model.generate`'s ``prompts`` parameter
+        so the result can be fed straight back to it. (The ``str`` and
+        ``Prompts`` union members are never actually produced here; they are
+        included only to match that wider parameter type, since ``dict`` is
+        invariant in its value type.)
+
+        Returns:
+            The prompts as a list (ungrouped) or a group-label-to-prompts dict.
+        """
+        groups = self.groups
+        if groups == [""]:
+            return [generation.prompt_text for generation in self.generations]
+        grouped: dict[str, str | list[str] | Prompts] = {
+            label: [generation.prompt_text for generation in self.group(label)]
+            for label in groups
+        }
+        return grouped
+
+    def _capture_signal(self, signal: str) -> None:
+        """Re-run generation to capture a missing signal and splice it in.
+
+        Re-runs generation for the same prompts with *only* the named signal
+        requested (keeping generation cheap and memory-light), then splices the
+        freshly captured tensors into the existing :class:`Generation`
+        objects -- leaving any already-captured signals untouched.
+
+        The original :attr:`generation_kwargs` and :attr:`batch_size` are
+        reused so that, together with the fixed seed in :meth:`Model.generate`,
+        the re-run reproduces the exact same completions -- which matters for
+        logits, indexed by generated token, so the spliced tensors line up
+        position for position. (Hidden states and attentions are prompt-only, so
+        :meth:`Model.generate` captures them in its own single-token prefill
+        pass, making this re-run cheap for them regardless of completion
+        length.)
+
+        Args:
+            signal: Which signal to capture: ``"logits"``, ``"hidden_states"``,
+                or ``"attentions"``.
+        """
+        # Re-run requesting only this signal, at the original batch size so the
+        # deterministic completions are reproduced exactly (a different batch
+        # size could change sampling and misalign a logits splice).
+        fresh_output = self.model.generate(
+            self._prompts(),
+            system_prompt=self.system_prompt,
+            return_logits=signal == "logits",
+            return_hidden_states=signal == "hidden_states",
+            return_attentions=signal == "attentions",
+            batch_size=self.batch_size,
+            generation_kwargs=self.generation_kwargs,
+        )
+
+        # Splice the newly captured tensor into each existing generation,
+        # position-aligned by the reproduced completions, and record that the
+        # signal is now present.
+        for existing, fresh in zip(self.generations, fresh_output.generations):
+            if signal == "logits":
+                existing.logits = fresh.logits
+            elif signal == "hidden_states":
+                existing.first_token_hidden_states = fresh.first_token_hidden_states
+            elif signal == "attentions":
+                existing.prompt_attentions = fresh.prompt_attentions
+
+        if signal == "logits":
+            self.has_logits = True
+        elif signal == "hidden_states":
+            self.has_hidden_states = True
+        elif signal == "attentions":
+            self.has_attentions = True
+
+    def _repr_mimebundle_(
+        self,
+        include: Iterable[str] | None = None,
+        exclude: Iterable[str] | None = None,
+    ) -> Any:
+        """Render a rich representation of the output for notebook environments.
+
+        Args:
+            include: MIME types to include in the bundle.
+            exclude: MIME types to exclude from the bundle.
+
+        Returns:
+            The MIME bundle produced by the associated :class:`OutputViewer`.
+        """
+        # Imported lazily to break the circular import: ``outputs_ui`` imports
+        # ``Output`` from this module for its type annotations.
+        from .outputs_ui import OutputViewer
+
+        return OutputViewer(self)._repr_mimebundle_(include, exclude)
