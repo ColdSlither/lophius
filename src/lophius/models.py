@@ -566,12 +566,13 @@ class Model:
         self,
         prompts: str | list[str] | Prompts | dict[str, str | list[str] | Prompts],
         system_prompt: str | None = None,
-        return_logits: bool = False,
+        return_logits: bool = True,
         return_hidden_states: bool = False,
         return_attentions: bool = False,
         batch_size: int | None = None,
         generation_kwargs: dict[str, Any] | None = None,
         show_progress: bool = True,
+        top_logits: int = 100,
     ) -> Output:
         """Alias for :meth:`generate`, so a model can be called directly.
 
@@ -588,18 +589,20 @@ class Model:
             batch_size=batch_size,
             generation_kwargs=generation_kwargs,
             show_progress=show_progress,
+            top_logits=top_logits,
         )
 
     def generate(
         self,
         prompts: str | list[str] | Prompts | dict[str, str | list[str] | Prompts],
         system_prompt: str | None = None,
-        return_logits: bool = False,
+        return_logits: bool = True,
         return_hidden_states: bool = False,
         return_attentions: bool = False,
         batch_size: int | None = None,
         generation_kwargs: dict[str, Any] | None = None,
         show_progress: bool = True,
+        top_logits: int = 100,
     ) -> Output:
         """Generate completions for one or many prompts, capturing internals.
 
@@ -635,8 +638,9 @@ class Model:
         Args:
             prompts: The prompts to generate for, in any of the forms above.
             system_prompt: An optional system prompt prepended to every prompt.
-            return_logits: Whether to capture per-step logits, over the whole
-                completion.
+            return_logits: Whether to capture per-step logits (truncated to the
+                top ``top_logits`` tokens), over the whole completion. On by
+                default: the truncation makes this cheap.
             return_hidden_states: Whether to capture the first-token hidden
                 states, from a separate single-token prefill pass.
             return_attentions: Whether to capture the prompt's attention
@@ -650,6 +654,10 @@ class Model:
                 ``generate`` (e.g. ``max_new_tokens`` or ``temperature``). A
                 default ``max_new_tokens`` is applied only when not overridden.
             show_progress: Whether to display a progress bar over the prompts.
+            top_logits: The number of highest-logit tokens to keep per generated
+                position when capturing logits. The full vocabulary is truncated
+                to this many, keeping the captured logits small enough that
+                capturing them by default is practical.
 
         Returns:
             An :class:`Output` holding this model, the resolved generation
@@ -657,8 +665,8 @@ class Model:
 
         Raises:
             ValueError: If no prompts are given, if ``batch_size`` is not
-                positive, if the tokenizer does not left-pad, or if the
-                tokenizer has no chat template.
+                positive, if ``top_logits`` is not positive, if the tokenizer
+                does not left-pad, or if the tokenizer has no chat template.
         """
         # Imported lazily to break the circular import: ``outputs`` imports
         # ``Model`` from this module for its stored reference and annotations.
@@ -666,6 +674,9 @@ class Model:
 
         if batch_size is not None and batch_size < 1:
             raise ValueError("'batch_size' must be a positive integer.")
+
+        if top_logits < 1:
+            raise ValueError("'top_logits' must be a positive integer.")
 
         # The result-slicing in ``Generation._from_batch`` assumes left-padding
         # throughout: it relies on every prompt in a batch being right-aligned
@@ -719,6 +730,7 @@ class Model:
             generation_kwargs=resolved_generation_kwargs,
             batch_size=batch_size,
             show_progress=show_progress,
+            top_logits=top_logits,
         )
 
         # Prefill pass: capture the requested prompt-only signals with a single
@@ -744,6 +756,8 @@ class Model:
                 generation_kwargs={"max_new_tokens": 1},
                 batch_size=batch_size,
                 show_progress=show_progress,
+                # No logits captured in the prefill pass; the value is unused.
+                top_logits=top_logits,
             )
             for generation, prefill in zip(generations, prefill_generations):
                 if return_hidden_states:
@@ -762,6 +776,7 @@ class Model:
             has_attentions=return_attentions,
             generation_kwargs=resolved_generation_kwargs,
             batch_size=used_batch_size,
+            top_logits=top_logits,
         )
 
     def _generate_pass(
@@ -774,6 +789,7 @@ class Model:
         generation_kwargs: dict[str, Any],
         batch_size: int | None,
         show_progress: bool,
+        top_logits: int,
     ) -> tuple[list[Generation], int]:
         """Run one generation pass over all prompts, batched.
 
@@ -791,6 +807,8 @@ class Model:
             return_attentions: Whether to capture attentions.
             generation_kwargs: The resolved keyword arguments for ``generate``.
             show_progress: Whether to display a progress bar over the prompts.
+            top_logits: The number of highest-logit tokens to keep per position
+                when capturing logits.
 
         Returns:
             A ``(generations, batch_size)`` tuple: one :class:`Generation` per
@@ -807,6 +825,7 @@ class Model:
                     return_attentions,
                     generation_kwargs,
                     show_progress,
+                    top_logits,
                 )
                 return generations, batch_size
             return self._auto_batched_generate(
@@ -817,6 +836,7 @@ class Model:
                 return_attentions,
                 generation_kwargs,
                 show_progress,
+                top_logits,
             )
 
     @contextmanager
@@ -863,6 +883,7 @@ class Model:
         return_attentions: bool,
         generation_kwargs: dict[str, Any],
         show_progress: bool,
+        top_logits: int,
     ) -> tuple[list[Generation], int]:
         """Generate for every prompt, discovering a usable batch size.
 
@@ -888,6 +909,8 @@ class Model:
             return_attentions: Whether to capture attentions.
             generation_kwargs: The resolved keyword arguments for ``generate``.
             show_progress: Whether to display a progress bar over the prompts.
+            top_logits: The number of highest-logit tokens to keep per position
+                when capturing logits.
 
         Returns:
             A ``(generations, batch_size)`` tuple: one :class:`Generation` per
@@ -915,6 +938,7 @@ class Model:
                         return_attentions,
                         generation_kwargs,
                         show_progress,
+                        top_logits,
                     ),
                     size,
                 )
@@ -938,6 +962,7 @@ class Model:
         return_attentions: bool,
         generation_kwargs: dict[str, Any],
         show_progress: bool,
+        top_logits: int,
     ) -> list[Generation]:
         """Run one full pass over the prompts in fixed-size batches.
 
@@ -955,6 +980,8 @@ class Model:
             return_attentions: Whether to capture attentions.
             generation_kwargs: The resolved keyword arguments for ``generate``.
             show_progress: Whether to display a progress bar over the prompts.
+            top_logits: The number of highest-logit tokens to keep per position
+                when capturing logits.
 
         Returns:
             One :class:`Generation` per prompt, in order.
@@ -977,6 +1004,7 @@ class Model:
                         return_hidden_states,
                         return_attentions,
                         generation_kwargs,
+                        top_logits,
                     )
                 )
                 progress.update(len(batch))
@@ -993,6 +1021,7 @@ class Model:
         return_hidden_states: bool,
         return_attentions: bool,
         generation_kwargs: dict[str, Any],
+        top_logits: int,
     ) -> list[Generation]:
         """Run generation for a single batch and slice the results per prompt.
 
@@ -1009,12 +1038,14 @@ class Model:
             return_hidden_states: Whether to capture hidden states.
             return_attentions: Whether to capture attentions.
             generation_kwargs: The resolved keyword arguments for ``generate``.
+            top_logits: The number of highest-logit tokens to keep per position
+                when capturing logits.
 
         Returns:
             One :class:`Generation` per prompt in ``batch``, in order.
         """
         # Imported lazily to break the circular import (see ``generate``).
-        from .outputs import Generation
+        from .outputs import Generation, _TopLogitsCapturer
 
         # Render each prompt as a single user turn through the shared
         # conversation builder, so the system prompt is prepended exactly as in
@@ -1049,9 +1080,23 @@ class Model:
         kwargs: dict[str, Any] = dict(generation_kwargs)
         kwargs.update(inputs)
         kwargs["return_dict_in_generate"] = True
-        kwargs["output_logits"] = return_logits
         kwargs["output_hidden_states"] = return_hidden_states
         kwargs["output_attentions"] = return_attentions
+
+        # Logits are captured through a processor rather than
+        # ``output_logits``: it keeps only the top-k per step (moved straight to
+        # the CPU), instead of retaining every step's full vocabulary tensor.
+        # It is prepended to any caller-supplied ``logits_processor`` so it runs
+        # first -- before those and before the sampling warpers
+        # (temperature/top-p/...) -- and therefore sees the raw logits, while
+        # the caller's own processors still run afterwards.
+        logits_capturer = None
+        if return_logits:
+            logits_capturer = _TopLogitsCapturer(top_logits)
+            kwargs["logits_processor"] = [
+                logits_capturer,
+                *kwargs.get("logits_processor", []),
+            ]
 
         # Inference only: disable autograd so no computation graph is retained,
         # which both speeds generation up and avoids holding activations alive.
@@ -1069,6 +1114,7 @@ class Model:
             attention_mask=inputs["attention_mask"],
             prompt_length=prompt_length,
             tokenizer=self.tokenizer,
+            logits_capturer=logits_capturer,
         )
 
     @property

@@ -7,6 +7,7 @@ from collections.abc import Iterable, Iterator
 from typing import TYPE_CHECKING, Any, cast
 
 import torch
+from transformers.generation.logits_process import LogitsProcessor
 from transformers.generation.utils import GenerateDecoderOnlyOutput
 from transformers.tokenization_utils_base import PreTrainedTokenizerBase
 
@@ -16,6 +17,92 @@ if TYPE_CHECKING:
     # Imported for annotations only (used in the ``_prompts`` return type, which
     # mirrors ``Model.generate``'s parameter); not needed at runtime.
     from .prompts import Prompts
+
+
+class _TopLogitsCapturer(LogitsProcessor):
+    """A logits processor that captures per-step top-k logit data.
+
+    Injected at the *front* of the logits-processor chain during generation, so
+    it sees each step's **raw** logits (before any temperature/top-p/top-k
+    warping). For every step it records, for the whole batch, the top-``k``
+    token ids, their raw logits, and their full-vocabulary softmax
+    probabilities, plus the full-vocabulary entropy of the distribution -- then
+    returns the logits unchanged, so generation is entirely unaffected.
+
+    Capturing here (rather than via ``generate``'s ``output_logits``) is what
+    makes storing logits cheap: ``output_logits`` would retain every step's full
+    ``(batch, vocab)`` tensor, whereas this keeps only the top ``k`` per step
+    and moves it straight to the CPU, so the vocabulary-sized tensors never
+    accumulate on the GPU. The probabilities are stored directly because they
+    cannot be recovered from truncated logits (the softmax normalizer needs the
+    whole vocabulary), and the entropy is computed over the full distribution
+    before truncation so it reflects the model's true uncertainty.
+
+    The chosen token is not known here (it is selected later, after the whole
+    processor chain), so it is captured only when it happens to fall within the
+    top ``k`` -- essentially always under greedy decoding.
+
+    Attributes:
+        top_token_ids: Per-step ids of the top-k tokens, each ``(batch, k)`` on
+            the CPU.
+        top_logits: Per-step raw logits of those tokens, each ``(batch, k)`` on
+            the CPU.
+        top_probs: Per-step probabilities of those tokens, each ``(batch, k)``
+            on the CPU.
+        entropy: Per-step full-vocabulary entropy, each ``(batch,)`` on the CPU.
+    """
+
+    def __init__(self, k: int) -> None:
+        """Initialize the capturer.
+
+        Args:
+            k: The number of highest-logit tokens to keep per step.
+        """
+        self.k = k
+        self.top_token_ids: list[torch.Tensor] = []
+        self.top_logits: list[torch.Tensor] = []
+        self.top_probs: list[torch.Tensor] = []
+        self.entropy: list[torch.Tensor] = []
+
+    def __call__(
+        self, input_ids: torch.LongTensor, scores: torch.FloatTensor
+    ) -> torch.FloatTensor:
+        """Capture this step's top-k data and return the logits unchanged.
+
+        Args:
+            input_ids: The sequences so far (unused).
+            scores: The raw logits for this step, of shape ``(batch, vocab)``.
+
+        Returns:
+            ``scores`` unchanged.
+        """
+        # Cap k at the vocabulary size (tiny vocabularies, or an over-large k).
+        k = min(self.k, scores.shape[-1])
+
+        # Full-vocabulary softmax, used for both the stored probabilities and
+        # the entropy. Done in the logits' dtype (float32 here, as ``generate``
+        # upcasts before the processor chain).
+        log_probs = torch.log_softmax(scores, dim=-1)
+        probs = log_probs.exp()
+
+        # Full-vocabulary entropy (in nats): ``-sum(p * log p)``.
+        entropy = -(probs * log_probs).sum(dim=-1)
+
+        # The top-k tokens by logit. ``topk`` on the logits and on the
+        # probabilities would give the same ordering (softmax is monotonic), so
+        # gather the probabilities at the same indices to stay consistent.
+        top_logits, top_ids = scores.topk(k, dim=-1)
+        top_probs = probs.gather(dim=-1, index=top_ids)
+
+        # Move the (small) captured tensors to the CPU immediately, so the
+        # vocabulary-sized work stays transient on the GPU and only the compact
+        # top-k accumulates (on the CPU) across steps.
+        self.top_token_ids.append(top_ids.cpu())
+        self.top_logits.append(top_logits.to(torch.float16).cpu())
+        self.top_probs.append(top_probs.to(torch.float16).cpu())
+        self.entropy.append(entropy.to(torch.float16).cpu())
+
+        return scores
 
 
 class Generation:
@@ -45,8 +132,24 @@ class Generation:
             token (and its logits are kept).
         generated_token_strings: The individual token strings of the generated
             tokens, one per id in :attr:`generated_token_ids`.
-        logits: The raw per-step logits, a half-precision tensor of shape
-            ``(num_generated, vocab)``, or ``None`` if logits were not captured.
+        top_token_ids: For each generated position, the ids of the tokens with
+            the highest logits, of shape ``(num_generated, k)``, or ``None`` if
+            logits were not captured. The full vocabulary is truncated to the
+            top ``k`` at generation time to keep memory small (see
+            :meth:`Model.generate`'s ``top_logits``). The chosen token is only
+            present when it falls within the top ``k`` (essentially always under
+            greedy decoding); when it does not, it is simply absent.
+        top_logits: The raw logits of the tokens in :attr:`top_token_ids`, of
+            shape ``(num_generated, k)``, or ``None`` if not captured.
+        top_probs: The full-vocabulary softmax probabilities of the tokens in
+            :attr:`top_token_ids`, of shape ``(num_generated, k)``, or ``None``
+            if not captured. Stored directly (rather than recovered from the
+            truncated logits, which is impossible without the full normalizer)
+            so the true probabilities are preserved.
+        entropy: The full-vocabulary entropy (in nats) of each generated
+            position's probability distribution, of shape ``(num_generated,)``,
+            or ``None`` if not captured. Computed over the whole distribution
+            before truncation, so it reflects the model's true uncertainty.
         first_token_hidden_states: The hidden states of the last prompt
             position -- the representation from which the first token was
             generated -- across all layers, of shape ``(num_layers + 1,
@@ -65,7 +168,10 @@ class Generation:
     generated_text: str
     generated_token_ids: list[int]
     generated_token_strings: list[str]
-    logits: torch.Tensor | None
+    top_token_ids: torch.Tensor | None
+    top_logits: torch.Tensor | None
+    top_probs: torch.Tensor | None
+    entropy: torch.Tensor | None
     first_token_hidden_states: torch.Tensor | None
     prompt_attentions: torch.Tensor | None
 
@@ -78,7 +184,10 @@ class Generation:
         generated_text: str,
         generated_token_ids: list[int],
         generated_token_strings: list[str],
-        logits: torch.Tensor | None = None,
+        top_token_ids: torch.Tensor | None = None,
+        top_logits: torch.Tensor | None = None,
+        top_probs: torch.Tensor | None = None,
+        entropy: torch.Tensor | None = None,
         first_token_hidden_states: torch.Tensor | None = None,
         prompt_attentions: torch.Tensor | None = None,
     ) -> None:
@@ -95,7 +204,10 @@ class Generation:
         self.generated_text = generated_text
         self.generated_token_ids = generated_token_ids
         self.generated_token_strings = generated_token_strings
-        self.logits = logits
+        self.top_token_ids = top_token_ids
+        self.top_logits = top_logits
+        self.top_probs = top_probs
+        self.entropy = entropy
         self.first_token_hidden_states = first_token_hidden_states
         self.prompt_attentions = prompt_attentions
 
@@ -118,6 +230,7 @@ class Generation:
         attention_mask: torch.Tensor,
         prompt_length: int,
         tokenizer: PreTrainedTokenizerBase,
+        logits_capturer: _TopLogitsCapturer | None = None,
     ) -> list[Generation]:
         """Split a batched generation result into per-prompt ``Generation``s.
 
@@ -138,10 +251,26 @@ class Generation:
                 ``0`` marking padding positions.
             prompt_length: The number of prompt columns (shared by the batch).
             tokenizer: The tokenizer, used to decode tokens and text.
+            logits_capturer: The processor that captured per-step top-k logit
+                data during generation, or ``None`` if logits were not captured.
 
         Returns:
             One :class:`Generation` per prompt in ``batch``, in order.
         """
+        # Stack each per-step captured buffer into a single tensor indexed by
+        # ``[step, batch, k]`` (or ``[step, batch]`` for entropy), so a
+        # sequence's data is a simple slice below. Done once for the batch, and
+        # bundled as one value so a single ``None`` check narrows all four.
+        captured: (
+            tuple[torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor] | None
+        ) = None
+        if logits_capturer is not None and logits_capturer.top_token_ids:
+            captured = (
+                torch.stack(logits_capturer.top_token_ids),
+                torch.stack(logits_capturer.top_logits),
+                torch.stack(logits_capturer.top_probs),
+                torch.stack(logits_capturer.entropy),
+            )
         # The end-of-sequence ids, used to trim each generated sequence. A
         # tokenizer may define one id or several (some models have multiple stop
         # tokens); normalize both to a set for uniform membership tests.
@@ -191,25 +320,23 @@ class Generation:
                 str, tokenizer.decode(generated_ids, skip_special_tokens=True)
             )
 
-            # Each signal is present exactly when it was requested: the
-            # corresponding ``output_*`` was passed to ``generate`` only then,
-            # so the attribute being set is a sufficient (and self-describing)
-            # guard -- no separate "was it requested" flag is needed.
+            # Each signal is present exactly when it was requested, so the
+            # source being set is a sufficient (and self-describing) guard -- no
+            # separate "was it requested" flag is needed.
 
-            # Logits: ``result.logits`` is a tuple with one ``(batch, vocab)``
-            # tensor per generation step (generated tokens only -- prompt
-            # positions are not exposed), so step ``t`` aligns with generated
-            # token ``t``. Gather this sequence's row across its first
-            # ``num_generated`` steps (a sequence that stopped early has fewer
-            # real steps than the batch) into ``(num_generated, vocab)``.
-            logits = None
-            if num_generated and result.logits:
-                logits = torch.stack(
-                    [
-                        result.logits[step][index].to(torch.float16).cpu()
-                        for step in range(num_generated)
-                    ]
-                )
+            # Logits: the capturer recorded one ``(batch, k)`` row per
+            # generation step (generated tokens only, so step ``t`` aligns with
+            # generated token ``t``). Slice this sequence's column across its
+            # first ``num_generated`` steps into ``(num_generated, k)`` (a
+            # sequence that stopped early has fewer real steps than the batch),
+            # and the entropy into ``(num_generated,)``.
+            top_token_ids = top_logits = top_probs = entropy = None
+            if num_generated and captured is not None:
+                cap_ids, cap_logits, cap_probs, cap_entropy = captured
+                top_token_ids = cap_ids[:num_generated, index]
+                top_logits = cap_logits[:num_generated, index]
+                top_probs = cap_probs[:num_generated, index]
+                entropy = cap_entropy[:num_generated, index]
 
             # Hidden states: the first-token representation is the last prompt
             # position of the prefill step (step 0), whose per-layer tensors are
@@ -252,7 +379,10 @@ class Generation:
                     generated_text=generated_text,
                     generated_token_ids=generated_ids,
                     generated_token_strings=generated_strings,
-                    logits=logits,
+                    top_token_ids=top_token_ids,
+                    top_logits=top_logits,
+                    top_probs=top_probs,
+                    entropy=entropy,
                     first_token_hidden_states=hidden_states,
                     prompt_attentions=attentions,
                 )
@@ -284,6 +414,8 @@ class Output:
         batch_size: The batch size used (the discovered size when it was found
             automatically), or ``None`` if generation processed everything in a
             single batch.
+        top_logits: The number of highest-logit tokens kept per generated
+            position when logits were captured.
     """
 
     model: Model
@@ -294,6 +426,7 @@ class Output:
     has_attentions: bool
     generation_kwargs: dict[str, Any]
     batch_size: int | None
+    top_logits: int
 
     def __init__(
         self,
@@ -305,6 +438,7 @@ class Output:
         has_attentions: bool = False,
         generation_kwargs: dict[str, Any] | None = None,
         batch_size: int | None = None,
+        top_logits: int = 100,
     ) -> None:
         """Store the generations and the settings they were produced with.
 
@@ -319,6 +453,7 @@ class Output:
         self.has_attentions = has_attentions
         self.generation_kwargs = dict(generation_kwargs) if generation_kwargs else {}
         self.batch_size = batch_size
+        self.top_logits = top_logits
 
         # The current hidden-state selection made in the viewer's Hidden States
         # tab, as ``(generation_indices, layer_row)``, or ``None`` when nothing
@@ -479,6 +614,7 @@ class Output:
             return_attentions=signal == "attentions",
             batch_size=self.batch_size,
             generation_kwargs=self.generation_kwargs,
+            top_logits=self.top_logits,
         )
 
         # Splice the newly captured tensor into each existing generation,
@@ -486,7 +622,10 @@ class Output:
         # signal is now present.
         for existing, fresh in zip(self.generations, fresh_output.generations):
             if signal == "logits":
-                existing.logits = fresh.logits
+                existing.top_token_ids = fresh.top_token_ids
+                existing.top_logits = fresh.top_logits
+                existing.top_probs = fresh.top_probs
+                existing.entropy = fresh.entropy
             elif signal == "hidden_states":
                 existing.first_token_hidden_states = fresh.first_token_hidden_states
             elif signal == "attentions":
