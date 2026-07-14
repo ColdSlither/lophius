@@ -320,6 +320,14 @@ class Output:
         self.generation_kwargs = dict(generation_kwargs) if generation_kwargs else {}
         self.batch_size = batch_size
 
+        # The current hidden-state selection made in the viewer's Hidden States
+        # tab, as ``(generation_indices, layer_row)``, or ``None`` when nothing
+        # is selected. Set by the viewer as the user selects points (see
+        # :meth:`_set_hidden_state_selection`) and read back by
+        # :attr:`selected_hidden_states`, so a visual selection can be pulled
+        # into code.
+        self._hidden_state_selection: tuple[list[int], int] | None = None
+
     @property
     def groups(self) -> list[str]:
         """The distinct prompt-group labels, in first-seen order.
@@ -345,6 +353,57 @@ class Output:
         return [
             generation for generation in self.generations if generation.group == label
         ]
+
+    @property
+    def selected_hidden_states(self) -> torch.Tensor | None:
+        """The hidden-state vectors currently selected in the viewer.
+
+        When points are selected in the Hidden States tab's scatter plot (by
+        dragging a selection box), this returns their first-token hidden states
+        at the layer currently displayed, stacked into a ``(num_selected,
+        hidden)`` tensor -- letting a visual selection be pulled straight into
+        code (e.g. assigned to a variable in another notebook cell). The rows
+        are in prompt order, and the layer is whichever the plot currently
+        shows.
+
+        Returns:
+            A ``(num_selected, hidden)`` tensor of the selected layer's hidden
+            states, or ``None`` if no points are selected (or hidden states
+            were never captured).
+        """
+        if self._hidden_state_selection is None:
+            return None
+        indices, layer_row = self._hidden_state_selection
+        if not indices:
+            return None
+        # A selection is only ever recorded from the Hidden States tab, which
+        # exists only when hidden states were captured, so
+        # ``first_token_hidden_states`` is present on every generation.
+        return torch.stack(
+            [
+                cast(
+                    torch.Tensor,
+                    self.generations[index].first_token_hidden_states,
+                )[layer_row]
+                for index in indices
+            ]
+        )
+
+    def _set_hidden_state_selection(
+        self, indices: list[int] | None, layer_row: int
+    ) -> None:
+        """Record the current hidden-state selection made in the viewer.
+
+        Called by the Hidden States tab as the user selects (or clears) points,
+        so :attr:`selected_hidden_states` reflects the live selection. Passing
+        an empty or ``None`` ``indices`` clears the selection.
+
+        Args:
+            indices: The indices of the selected generations (prompt order), or
+                ``None``/empty to clear the selection.
+            layer_row: The hidden-state tensor row (layer) currently displayed.
+        """
+        self._hidden_state_selection = (indices, layer_row) if indices else None
 
     def __len__(self) -> int:
         """Return the number of generations (one per prompt)."""

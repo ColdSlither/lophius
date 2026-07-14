@@ -4,16 +4,19 @@
 from __future__ import annotations
 
 import asyncio
-from typing import Any, Callable
+from typing import Any, Callable, cast
 
 import markdown
 import pandas as pd
 import panel as pn
 import panel_material_ui as pmui
+import plotly.graph_objects as go
+import torch
+import torchdr
 from panel.viewable import Viewer
 
 from .outputs import Output
-from .shared import _VIEWER_HEIGHT, _defer
+from .shared import _MATERIAL_COLORS, _SEED, _VIEWER_HEIGHT, _defer
 
 # The four tabs, in display order. Each entry is the tab's label, its Material
 # Icons name, and -- for the three tabs backed by an optional captured signal --
@@ -34,6 +37,117 @@ _SIGNAL_NAMES: dict[str, str] = {
     "attentions": "attentions",
     "hidden_states": "hidden states",
 }
+
+# The Material palette keys cycled through to color the prompt groups in the
+# hidden-state scatter plot, mirroring how the chat viewer colors its models.
+# When there are more groups than colors the sequence simply repeats.
+_GROUP_COLOR_KEYS: tuple[str, ...] = (
+    "blue",
+    "deep_purple",
+    "teal",
+    "orange",
+    "pink",
+    "green",
+    "indigo",
+    "red",
+    "cyan",
+    "amber",
+)
+
+
+def _pca_params(num_prompts: int) -> dict[str, Any] | None:
+    """Fit-time parameters for PCA, which needs no neighbor parameter.
+
+    Args:
+        num_prompts: The number of prompts (samples) to reduce.
+
+    Returns:
+        An empty parameter dict when there are enough points to plot, else
+        ``None``. PCA only needs enough points for a meaningful spread.
+    """
+    return {} if num_prompts >= _MIN_PROMPTS else None
+
+
+def _tsne_params(num_prompts: int) -> dict[str, Any] | None:
+    """Fit-time ``perplexity`` for t-SNE, or ``None`` if it cannot run.
+
+    t-SNE (with its default sparsity) computes ``k = 3 * perplexity`` nearest
+    neighbors and requires, via ``check_neighbor_param``, that ``1 < k <
+    num_prompts - 1``. So the perplexity must satisfy ``3 * perplexity <
+    num_prompts - 1`` (and be at least 2). The largest valid integer perplexity
+    is used, capped at the usual default of 30.
+
+    Args:
+        num_prompts: The number of prompts (samples) to reduce.
+
+    Returns:
+        ``{"perplexity": ...}`` when runnable, else ``None``.
+    """
+    # ``3 * perplexity <= num_prompts - 2`` (the largest integer strictly below
+    # ``num_prompts - 1``), so ``perplexity <= (num_prompts - 2) // 3``.
+    perplexity = min(30, (num_prompts - 2) // 3)
+    return {"perplexity": perplexity} if perplexity >= 2 else None
+
+
+def _umap_params(num_prompts: int) -> dict[str, Any] | None:
+    """Fit-time ``n_neighbors`` for UMAP, or ``None`` if it cannot run.
+
+    UMAP passes ``n_neighbors`` straight to ``check_neighbor_param``, which
+    requires ``1 < n_neighbors < num_prompts - 1``. The largest valid value is
+    used, capped at the usual default of 30.
+
+    Args:
+        num_prompts: The number of prompts (samples) to reduce.
+
+    Returns:
+        ``{"n_neighbors": ...}`` when runnable, else ``None``.
+    """
+    # Largest integer strictly below ``num_prompts - 1`` is ``num_prompts - 2``.
+    n_neighbors = min(30, num_prompts - 2)
+    return {"n_neighbors": n_neighbors} if n_neighbors >= 2 else None
+
+
+def _pacmap_params(num_prompts: int) -> dict[str, Any] | None:
+    """Fit-time ``n_neighbors`` for PaCMAP, or ``None`` if it cannot run.
+
+    PaCMAP inflates its neighbor count internally to ``k = min(n_neighbors +
+    50, num_prompts)`` before validating ``1 < k < num_prompts - 1``. Since
+    ``n_neighbors + 50`` far exceeds any small prompt count, ``k`` collapses to
+    ``num_prompts``, which can never satisfy ``k < num_prompts - 1``. PaCMAP is
+    therefore only runnable once ``n_neighbors + 50 < num_prompts - 1`` -- i.e.
+    the prompt set is large enough that the inflated count stays in range.
+
+    Args:
+        num_prompts: The number of prompts (samples) to reduce.
+
+    Returns:
+        ``{"n_neighbors": ...}`` when runnable, else ``None``.
+    """
+    n_neighbors = 10
+    # The inflated ``n_neighbors + 50`` must stay strictly below
+    # ``num_prompts - 1``.
+    if n_neighbors + 50 < num_prompts - 1:
+        return {"n_neighbors": n_neighbors}
+    return None
+
+
+# The dimensionality-reduction methods offered in the Hidden States tab. Each
+# entry maps the button label to the ``torchdr`` estimator class and a function
+# giving the method's fit-time parameters for a prompt count (or ``None`` when
+# the method cannot run for that count). The functions encode each method's
+# exact neighbor-count constraints (see ``check_neighbor_param`` in TorchDR).
+_DR_METHODS: dict[
+    str, tuple[type[torchdr.DRModule], Callable[[int], dict[str, Any] | None]]
+] = {
+    "PCA": (torchdr.PCA, _pca_params),
+    "t-SNE": (torchdr.TSNE, _tsne_params),
+    "UMAP": (torchdr.UMAP, _umap_params),
+    "PaCMAP": (torchdr.PACMAP, _pacmap_params),
+}
+
+# The fewest prompts for which anything can be plotted at all: with fewer than
+# this even PCA cannot show a meaningful 2-D spread.
+_MIN_PROMPTS = 3
 
 
 class OutputViewer(Viewer):
@@ -180,8 +294,11 @@ class OutputViewer(Viewer):
         if not captured:
             return self._build_capture_placeholder(signal)
 
-        # Real per-signal content is added in later steps; for now a stub marks
-        # the captured tab.
+        if signal == "hidden_states":
+            return self._build_hidden_states_tab()
+
+        # Real content for the logits and attentions tabs is added in later
+        # steps; for now a stub marks the captured tab.
         return self._tab_container(
             pn.pane.Markdown(
                 f"### {_SIGNAL_NAMES[signal].capitalize()} captured",
@@ -263,6 +380,428 @@ class OutputViewer(Viewer):
         )
 
         return self._tab_container(table)
+
+    def _build_hidden_states_tab(self) -> pn.viewable.Viewable:
+        """Build the *Hidden States* tab: a dimensionality-reduced scatter plot.
+
+        Each prompt's first-token hidden state (at a chosen layer) is projected
+        to 2-D or 3-D with a chosen dimensionality-reduction method and plotted
+        as one point, colored by its prompt group. A layer menu sits on the
+        left; method and dimensionality selectors sit above the plot, and a
+        color legend below it (shown only when there are real prompt groups).
+
+        With fewer than :data:`_MIN_PROMPTS` prompts nothing meaningful can be
+        projected, so a message is shown instead. Methods that need more prompts
+        than are available are disabled.
+
+        Returns:
+            A Panel layout containing the plot and its controls.
+        """
+        num_prompts = len(self.output.generations)
+        if num_prompts < _MIN_PROMPTS:
+            return self._tab_container(
+                pmui.Alert(
+                    object=(
+                        f"Hidden states can only be visualized for at least "
+                        f"{_MIN_PROMPTS} prompts (there are {num_prompts}). "
+                        "Dimensionality reduction needs several points to place "
+                        "relative to one another."
+                    ),
+                    severity="info",
+                    margin=(5, 10),
+                    sizing_mode="stretch_width",
+                )
+            )
+
+        # ----- Layer menu (left) ----------------------------------------------
+        # Row 0 of the hidden-state tensor is the embedding output; rows 1..N
+        # are the decoder layers. The embedding is excluded: for the first-token
+        # position it is the embedding of the last prompt token, which is
+        # (almost) always the same chat-template token across prompts, so it
+        # collapses to a single uninformative point. List the decoder layers
+        # with the last on top, so the menu reads deepest-first, defaulting to
+        # the last layer.
+        # The hidden-states tab is only built when hidden states were captured,
+        # so ``first_token_hidden_states`` is present on every generation.
+        num_rows = cast(
+            torch.Tensor, self.output.generations[0].first_token_hidden_states
+        ).shape[0]
+        # Map each menu position to the tensor row it selects (row 0, the
+        # embedding, is omitted).
+        self._hs_layer_rows = list(range(num_rows - 1, 0, -1))
+        layer_menu = pmui.MenuList(
+            items=[
+                {"label": self._layer_label(row), "icon": None}
+                for row in self._hs_layer_rows
+            ],
+            active=0,
+            color="primary",
+            width=180,
+            height=700,
+            styles={"overflow-y": "auto"},
+        )
+
+        # ----- Controls (above the plot) --------------------------------------
+        # Offer only the methods that can run for this prompt count; a method
+        # whose parameter constraints can't be met is omitted entirely
+        # (``RadioButtonGroup`` has no per-option disabling). PCA is always
+        # available, since the tab is only built at all when there are at least
+        # ``_MIN_PROMPTS`` prompts.
+        method_options = [
+            name
+            for name, (_cls, params) in _DR_METHODS.items()
+            if params(num_prompts) is not None
+        ]
+        # Keep each group's buttons on a single line: the button labels (e.g.
+        # "t-SNE") must never wrap.
+        no_wrap = [
+            ".MuiToggleButtonGroup-root { flex-wrap: nowrap; white-space: nowrap; }"
+        ]
+        method_group = pmui.RadioButtonGroup(
+            options=method_options,
+            value="PCA",
+            margin=(0, 10),
+            sizing_mode="fixed",
+            stylesheets=no_wrap,
+        )
+        dims_group = pmui.RadioButtonGroup(
+            options=["2D", "3D"],
+            value="2D",
+            margin=(0, 10),
+            sizing_mode="fixed",
+            stylesheets=no_wrap,
+        )
+        controls = pn.FlexBox(
+            method_group,
+            dims_group,
+            flex_wrap="wrap",
+            justify_content="space-between",
+            sizing_mode="stretch_width",
+        )
+
+        # ----- Plot and legend (right) ----------------------------------------
+        plot_pane = pn.pane.Plotly(
+            sizing_mode="stretch_width",
+            height=600,
+            # Hide the mode bar entirely (its zoom/pan/select tools don't apply
+            # to a fixed dimensionality-reduction scatter) and disable
+            # scroll-wheel zoom, leaving only hover and -- in 3-D -- rotation.
+            config={
+                "displayModeBar": False,
+                "scrollZoom": False,
+                "displaylogo": False,
+            },
+        )
+        legend = pn.pane.HTML(sizing_mode="stretch_width", margin=(0, 10))
+        plot_column = pn.Column(
+            controls,
+            plot_pane,
+            legend,
+            sizing_mode="stretch_width",
+        )
+
+        # Stash the widgets and plot panes so the (async) update handler -- which
+        # receives only the change event -- can read the current selection and
+        # target the right panes.
+        self._hs_plot_pane = plot_pane
+        self._hs_legend = legend
+        self._hs_layer_menu = layer_menu
+        self._hs_method_group = method_group
+        self._hs_dims_group = dims_group
+
+        # A monotonic counter identifying the latest requested update. Each
+        # interactive run captures its value and, after its (slow) reduction,
+        # redraws only if it is still the latest -- so a superseded run silently
+        # discards its stale result instead of overwriting a newer plot.
+        self._hs_generation = 0
+
+        # Async watchers handle interactive updates: Panel runs coroutine
+        # callbacks within the document context, so their plot updates reach the
+        # browser, and the reduction can run off the event loop.
+        layer_menu.param.watch(self._on_hidden_states_change, "active")
+        method_group.param.watch(self._on_hidden_states_change, "value")
+        dims_group.param.watch(self._on_hidden_states_change, "value")
+
+        # A box-selection in the plot records the selected prompts (and the
+        # displayed layer) on the output, exposing them via
+        # ``Output.selected_hidden_states``.
+        plot_pane.param.watch(self._on_hidden_states_select, "selected_data")
+
+        # Render the initial plot synchronously, here in the build. The build
+        # already runs behind the container's loading spinner, and doing it
+        # inline keeps the update in the same (document) context as the build --
+        # unlike scheduling it as a separate async job, whose context depends on
+        # how the build itself was reached (e.g. a deferred initial render has
+        # no document context, so its plot update would not sync to the
+        # browser).
+        figure, legend_html = self._compute_hidden_states_figure()
+        plot_pane.object = figure
+        legend.object = legend_html
+
+        return self._tab_container(
+            pn.Row(layer_menu, plot_column, sizing_mode="stretch_width"),
+        )
+
+    def _on_hidden_states_select(self, event: Any) -> None:
+        """Record the plot's box-selection as the output's hidden-state selection.
+
+        The selection event carries the selected points, each indexing into the
+        single scatter trace (which is in prompt order), so their point numbers
+        are the generation indices. These -- together with the currently
+        displayed layer -- are recorded on the output for
+        :attr:`Output.selected_hidden_states`. An empty or absent selection
+        (e.g. after clearing) clears it.
+
+        Args:
+            event: The ``selected_data`` parameter-change event from the plot.
+        """
+        data = event.new
+        points = data.get("points") if data else None
+        indices = [point["pointNumber"] for point in points] if points else None
+        self.output._set_hidden_state_selection(indices, self._hs_layer_row)
+
+    async def _on_hidden_states_change(self, _event: Any) -> None:
+        """Recompute and redraw the plot after a control change.
+
+        Runs as a param async watcher (which Panel executes within the document
+        context, so the plot update reaches the browser). The reduction runs off
+        the event loop to keep the UI responsive, behind a loading overlay; if a
+        newer selection supersedes this one mid-reduction, the stale result is
+        discarded (see the generation counter).
+
+        Args:
+            _event: The parameter-change event (unused; the selection is read
+                from the stored widgets).
+        """
+        self._hs_generation += 1
+        generation = self._hs_generation
+
+        # The old selection refers to the previously displayed data, which is
+        # about to be replaced, so clear it. (Redrawing the plot also drops the
+        # visual box-selection.)
+        self.output._set_hidden_state_selection(None, self._hs_layer_row)
+
+        self._hs_plot_pane.loading = True
+        figure, legend_html = await asyncio.to_thread(
+            self._compute_hidden_states_figure
+        )
+        # Discard if a newer selection has since been requested: its own run
+        # owns the plot and loading state.
+        if generation != self._hs_generation:
+            return
+        self._hs_plot_pane.object = figure
+        self._hs_plot_pane.loading = False
+        self._hs_legend.object = legend_html
+
+    @staticmethod
+    def _layer_label(row: int) -> str:
+        """Return the display label for a decoder-layer hidden-state tensor row.
+
+        Args:
+            row: The row index into the ``(num_layers + 1, hidden)`` tensor
+                (``1..N``; the embedding at row 0 is not shown).
+
+        Returns:
+            ``"Layer <n>"`` for decoder layer ``n``.
+        """
+        return f"Layer {row}"
+
+    def _compute_hidden_states_figure(self) -> tuple[go.Figure, str]:
+        """Reduce and build the scatter figure for the current selection.
+
+        Reads the current layer/method/dimensionality from the stored widgets,
+        runs the dimensionality reduction, and builds the figure and legend.
+        Pure and synchronous (no pane or loading-state side effects), so it is
+        safe to call both inline (initial render) and from a worker thread (via
+        :func:`asyncio.to_thread` on an interactive update).
+
+        Returns:
+            A ``(figure, legend_html)`` tuple.
+        """
+        # ``MenuList.active`` is ``int | tuple`` -- for this flat list it is a
+        # single-element tuple like ``(2,)``; normalize to the leading index
+        # (0 when nothing is selected).
+        active = self._hs_layer_menu.active
+        if isinstance(active, tuple):
+            active = active[0] if active else 0
+        row = self._hs_layer_rows[active or 0]
+        method = self._hs_method_group.value
+        n_components = 3 if self._hs_dims_group.value == "3D" else 2
+
+        # Remember which layer is displayed, so a subsequent box-selection
+        # records the right layer's vectors.
+        self._hs_layer_row = row
+
+        # Stack the chosen layer's vector across all prompts into
+        # ``(num_prompts, hidden)``, upcast from the stored fp16 to float32.
+        vectors = torch.stack(
+            [
+                cast(torch.Tensor, gen.first_token_hidden_states)[row]
+                for gen in self.output.generations
+            ]
+        ).float()
+
+        coordinates = self._reduce(vectors, method, n_components)
+        return self._hidden_states_figure(coordinates, n_components)
+
+    @staticmethod
+    def _reduce(vectors: torch.Tensor, method: str, n_components: int) -> torch.Tensor:
+        """Reduce hidden-state vectors to ``n_components`` dimensions.
+
+        Moves the vectors to the GPU when one is available (TorchDR is markedly
+        faster there), runs the chosen method with a fixed seed for reproducible
+        embeddings, and returns the coordinates on the CPU. Each method's
+        neighbor-count parameter is supplied by its entry in
+        :data:`_DR_METHODS`, which encodes the method's exact constraints.
+
+        Args:
+            vectors: The ``(num_prompts, hidden)`` hidden states.
+            method: The method label (a key of :data:`_DR_METHODS`).
+            n_components: The target dimensionality (2 or 3).
+
+        Returns:
+            A ``(num_prompts, n_components)`` float tensor on the CPU.
+        """
+        estimator_class, params = _DR_METHODS[method]
+        num_prompts = vectors.shape[0]
+
+        kwargs: dict[str, Any] = {
+            "n_components": n_components,
+            "random_state": _SEED,
+            "verbose": False,
+            # Use the pure-PyTorch distance backend. The neighbor-based methods
+            # default to ``backend="faiss"``, but FAISS is an optional (and here
+            # uninstalled) dependency; ``None`` routes to torch operations,
+            # which need no extra package.
+            "backend": None,
+        }
+        # The method-specific neighbor parameter (e.g. ``perplexity`` or
+        # ``n_neighbors``), computed for this prompt count. Only runnable
+        # methods are offered, so this is never ``None`` here.
+        method_params = params(num_prompts)
+        assert method_params is not None
+        kwargs.update(method_params)
+
+        device = "cuda" if torch.cuda.is_available() else "cpu"
+        estimator = estimator_class(**kwargs)
+        # ``fit_transform`` returns a tensor on the compute device; bring the
+        # coordinates back to the CPU for plotting.
+        gpu_vectors = vectors.to(device)
+        coordinates = estimator.fit_transform(gpu_vectors).detach().to("cpu").float()
+        # Free the GPU copies promptly (both the moved-in vectors and, via the
+        # estimator, its intermediate state) so repeated selections don't let
+        # cached device memory accumulate.
+        del gpu_vectors, estimator
+        if device == "cuda":
+            torch.cuda.empty_cache()
+
+        # Degenerate inputs (e.g. embedding vectors that are identical across
+        # prompts, so the data has rank < n_components) can make a method return
+        # fewer columns than requested. Pad with zeros to exactly n_components
+        # so the plot always has the axes it expects.
+        if coordinates.shape[1] < n_components:
+            padding = torch.zeros(
+                coordinates.shape[0],
+                n_components - coordinates.shape[1],
+            )
+            coordinates = torch.cat([coordinates, padding], dim=1)
+        return coordinates
+
+    def _hidden_states_figure(
+        self, coordinates: torch.Tensor, n_components: int
+    ) -> tuple[go.Figure, str]:
+        """Build the scatter figure and legend HTML from reduced coordinates.
+
+        Points are colored by prompt group. When there are no real groups (the
+        single implicit empty group) every point uses the first palette color
+        and the legend is empty.
+
+        Args:
+            coordinates: The ``(num_prompts, n_components)`` reduced coordinates.
+            n_components: The plotted dimensionality (2 or 3).
+
+        Returns:
+            A ``(figure, legend_html)`` tuple.
+        """
+        groups = self.output.groups
+        has_groups = groups != [""]
+        group_color = {
+            group: _MATERIAL_COLORS[_GROUP_COLOR_KEYS[index % len(_GROUP_COLOR_KEYS)]]
+            for index, group in enumerate(groups)
+        }
+        point_colors = [
+            group_color[generation.group] for generation in self.output.generations
+        ]
+        # Hover text: the full prompt, so points can be identified. Newlines
+        # become ``<br>`` since Plotly renders hover text as HTML.
+        hover_text = [
+            generation.prompt_text.replace("\n", "<br>")
+            for generation in self.output.generations
+        ]
+
+        points = coordinates.numpy()
+        if n_components == 3:
+            trace = go.Scatter3d(
+                x=points[:, 0],
+                y=points[:, 1],
+                z=points[:, 2],
+                mode="markers",
+                marker={"size": 3, "color": point_colors, "opacity": 0.85},
+                text=hover_text,
+                hoverinfo="text",
+            )
+        else:
+            trace = go.Scatter(
+                x=points[:, 0],
+                y=points[:, 1],
+                mode="markers",
+                marker={"size": 12, "color": point_colors, "opacity": 0.85},
+                text=hover_text,
+                hoverinfo="text",
+            )
+
+        figure = go.Figure(data=[trace])
+        # Points share one trace and are colored per-marker, so Plotly's own
+        # (trace-keyed) legend is disabled; the group legend is rendered
+        # separately below the plot.
+        figure.update_layout(
+            showlegend=False,
+            # ``autoexpand=False`` keeps Plotly from reserving margin space for
+            # axis components (e.g. where the tick labels used to be).
+            margin={"l": 0, "r": 0, "t": 0, "b": 0, "autoexpand": False},
+        )
+        # Hide the tick labels and axis titles: the reduced coordinates have no
+        # meaningful scale, so the numbers would only be noise. The box and
+        # background are left at Plotly's defaults.
+        bare = {"showticklabels": False, "title": {"text": ""}}
+        if n_components == 3:
+            figure.update_layout(scene={"xaxis": bare, "yaxis": bare, "zaxis": bare})
+        else:
+            # Drag a rectangle to select the points inside it, rather than zoom
+            # (which would be meaningless on a fixed, scaleless scatter).
+            figure.update_layout(dragmode="select")
+            # Also drop the 2-D grid lines and the zero lines (the axis-like
+            # lines Plotly draws at x=0 and y=0), keeping the background: they
+            # only convey the meaningless coordinate scale.
+            figure.update_xaxes(showgrid=False, zeroline=False, **bare)
+            figure.update_yaxes(showgrid=False, zeroline=False, **bare)
+
+        # The legend maps each group's color swatch to its label, shown only
+        # when there are real groups.
+        if has_groups:
+            entries = "".join(
+                f'<span style="display:inline-flex;align-items:center;'
+                f'margin-right:16px;">'
+                f'<span style="width:12px;height:12px;border-radius:50%;'
+                f'background:{group_color[group]};margin-right:6px;"></span>'
+                f"{group}</span>"
+                for group in groups
+            )
+            legend_html = f'<div style="padding:6px 0;">{entries}</div>'
+        else:
+            legend_html = ""
+
+        return figure, legend_html
 
     def _build_capture_placeholder(self, signal: str) -> pn.viewable.Viewable:
         """Build the placeholder for a tab whose signal was not captured.

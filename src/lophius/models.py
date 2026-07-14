@@ -38,7 +38,7 @@ from transformers.tokenization_utils_base import (
 from transformers.trainer_utils import set_seed
 
 from .prompts import Prompts
-from .shared import _free_memory, _is_oom_error
+from .shared import _SEED, _free_memory, _is_oom_error
 
 if TYPE_CHECKING:
     # Imported for annotations only. At runtime ``generate`` imports these
@@ -178,10 +178,6 @@ def _normalize_prompts(
 # larger batch buys no throughput; the automatic search never proposes a
 # balanced batch larger than this.
 _MAX_SENSIBLE_BATCH_SIZE = 128
-
-# The fixed seed applied at the start of every ``generate`` call, so that
-# generation is reproducible across calls (see ``Model.generate``).
-_GENERATION_SEED = 0
 
 
 class Model:
@@ -705,7 +701,7 @@ class Model:
         # reproducible.) Determinism holds only for a fixed batch size, since
         # batching can subtly change sampling. ``set_seed`` seeds every relevant
         # backend (Python, NumPy, and Torch CPU/CUDA), not just Torch.
-        set_seed(_GENERATION_SEED)
+        set_seed(_SEED)
 
         # Generation runs in up to two passes. The primary pass produces the
         # completions and, if requested, the per-token logits at the full

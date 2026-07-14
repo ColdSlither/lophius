@@ -30,6 +30,7 @@ def init():
         "ace",
         "codeeditor",
         "jsoneditor",
+        "plotly",
         "tabulator",
         design="material",
         sizing_mode="stretch_width",

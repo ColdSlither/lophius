@@ -32,6 +32,14 @@ _MATERIAL_COLORS: dict[str, str] = {
     "blue_grey": "#607d8b",
 }
 
+# The fixed random seed used throughout Lophius wherever reproducibility
+# matters (e.g. seeding generation so runs can be reproduced, and the
+# stochastic dimensionality-reduction methods so a selection always yields the
+# same embedding). A single shared constant keeps every such use in lockstep. A
+# non-zero value: harmless for the robust PRNGs involved, and it avoids a bare
+# ``0`` reading like an oversight.
+_SEED = 12345
+
 # The overall pinned height (in pixels) of a top-level Lophius viewer. Shared by
 # every viewer (model, models, prompts, and chat) so they render at a
 # consistent height. It is pinned so a viewer doesn't collapse and re-expand as
