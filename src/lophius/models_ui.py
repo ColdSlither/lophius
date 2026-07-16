@@ -29,7 +29,13 @@ from torch.nn import Module
 from transformers.configuration_utils import PretrainedConfig
 
 from .models import _ATTENTION_NAME_HINTS, _NORM_NAME_HINTS, Model, Models
-from .shared import _MATERIAL_COLORS, _VIEWER_HEIGHT, _defer
+from .shared import (
+    _MATERIAL_COLORS,
+    _TOKEN_COLUMN_STYLESHEET,
+    _VIEWER_HEIGHT,
+    _defer,
+    _token_text,
+)
 
 # Substrings used to heuristically classify modules by their role in the UI.
 # ``_ATTENTION_NAME_HINTS`` and ``_NORM_NAME_HINTS`` are shared with (and
@@ -1168,7 +1174,9 @@ class ModelViewer(Viewer):
             token = added_tokens.get(index)
             row: dict[str, Any] = {
                 "id": index,
-                "token": token.content if token is not None else id_to_content[index],
+                # Decode the id to its real text (fixing byte-level BPE and
+                # SentencePiece representations), with whitespace made visible.
+                "token": _token_text(tokenizer, index),
             }
             for flag, default in flag_defaults.items():
                 row[flag] = bool(getattr(token, flag)) if token is not None else default
@@ -1243,6 +1251,7 @@ class ModelViewer(Viewer):
             pagination=None,
             header_filters=header_filters,
             show_index=True,
+            stylesheets=[_TOKEN_COLUMN_STYLESHEET],
             sizing_mode="stretch_width",
             height=700,
         )

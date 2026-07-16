@@ -8,6 +8,7 @@ import gc
 from collections.abc import Callable
 
 import torch
+from transformers.tokenization_utils_base import PreTrainedTokenizerBase
 
 # A selection of Material design primary (500) colors, used throughout the UI to
 # give distinct elements their own recognizable hue (e.g. each headline
@@ -39,6 +40,33 @@ _MATERIAL_COLORS: dict[str, str] = {
 # non-zero value: harmless for the robust PRNGs involved, and it avoids a bare
 # ``0`` reading like an oversight.
 _SEED = 12345
+
+# Whitespace characters shown as visible glyphs (middle dot, tab arrow, return
+# arrow) so whitespace in a token is apparent rather than invisible.
+_WHITESPACE_GLYPHS = {" ": "\u00b7", "\t": "\u21e5", "\n": "\u21b5", "\r": "\u21b5"}
+
+# Renders a Tabulator's ``token`` column in a monospace font. Tabulator names
+# the column via a ``tabulator-field`` HTML attribute (not a class).
+_TOKEN_COLUMN_STYLESHEET = '[tabulator-field="token"] { font-family: monospace; }'
+
+
+def _token_text(tokenizer: PreTrainedTokenizerBase, token_id: int) -> str:
+    """Return a token id's readable text, with whitespace shown as glyphs.
+
+    Decoding the id (rather than ``convert_ids_to_tokens``) recovers the real
+    text, reversing byte-level BPE and SentencePiece encodings.
+
+    Args:
+        tokenizer: The tokenizer that produced the id.
+        token_id: The token id to decode.
+
+    Returns:
+        The token's decoded text, with whitespace characters replaced by
+        visible glyphs.
+    """
+    text = tokenizer.decode([token_id])
+    return "".join(_WHITESPACE_GLYPHS.get(char, char) for char in text)
+
 
 # The overall pinned height (in pixels) of a top-level Lophius viewer. Shared by
 # every viewer (model, models, prompts, and chat) so they render at a

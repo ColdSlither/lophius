@@ -4,6 +4,14 @@
  */
 
 /*
+ * Use tabular (fixed-width) figures everywhere, so digits align in columns and
+ * numbers don't jitter as their values change.
+ */
+* {
+    font-variant-numeric: tabular-nums;
+}
+
+/*
  * Allow the tree to occupy the full width of the container.
  */
 .MuiRichTreeView-root {

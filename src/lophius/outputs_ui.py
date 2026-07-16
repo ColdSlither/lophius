@@ -10,13 +10,22 @@ import markdown
 import pandas as pd
 import panel as pn
 import panel_material_ui as pmui
+import param
 import plotly.graph_objects as go
 import torch
 import torchdr
+from panel.reactive import ReactiveHTML
 from panel.viewable import Viewer
 
 from .outputs import Output
-from .shared import _MATERIAL_COLORS, _SEED, _VIEWER_HEIGHT, _defer
+from .shared import (
+    _MATERIAL_COLORS,
+    _SEED,
+    _TOKEN_COLUMN_STYLESHEET,
+    _VIEWER_HEIGHT,
+    _defer,
+    _token_text,
+)
 
 # The four tabs, in display order. Each entry is the tab's label, its Material
 # Icons name, and -- for the three tabs backed by an optional captured signal --
@@ -148,6 +157,75 @@ _DR_METHODS: dict[
 # The fewest prompts for which anything can be plotted at all: with fewer than
 # this even PCA cannot show a meaningful 2-D spread.
 _MIN_PROMPTS = 3
+
+# The entropy (in nats) mapped to the most saturated token background. Entropy
+# ranges over ``0 .. ln(vocab)`` but real values cluster low, so it is
+# normalized against this fixed cap rather than per-response: a given shade then
+# means the same uncertainty everywhere, comparable across prompts. ``ln(100)``
+# ~= 4.6 covers the range typical distributions occupy.
+_ENTROPY_COLOR_CAP = 4.6
+
+# The outline drawn around the currently selected token in the token strip.
+# Solid, slightly transparent black, to stand out against the red entropy
+# backgrounds.
+_TOKEN_STRIP_SELECTED_OUTLINE = "3px solid rgba(0, 0, 0, 0.7)"
+
+
+class _TokenStrip(ReactiveHTML):
+    """A row of clickable tokens, each tinted, with one selectable at a time.
+
+    Renders a sequence of tokens as inline chips in alternating background
+    tints (so token boundaries are visible) with the selected one outlined.
+    Clicking a token updates :attr:`selected` to its index, which a watcher on
+    the surrounding viewer reacts to. Used by the Logits tab to pick the
+    generated position whose distribution is shown.
+
+    The tokens are supplied as pre-rendered ``<span>`` HTML, one per token, each
+    carrying its index in a ``data-index`` attribute. The spans are inserted via
+    the Jinja literal ``{{ html }}``, which is rendered into the template
+    server-side from the *raw* ``html`` value -- unlike a ``${html}`` data
+    binding, which would pass through Panel's HTML sanitizer and strip the
+    per-span ``style`` and ``data-index``. Because a Jinja literal is baked in
+    at construction and not re-rendered when ``html`` changes, the strip is
+    *recreated* (not mutated) when its tokens change; only the selection outline
+    moves without recreation, handled client-side by the ``selected`` script.
+
+    Attributes:
+        html: The pre-rendered token spans (raw HTML).
+        selected: The index of the currently selected token.
+    """
+
+    html = param.String(default="")
+
+    selected = param.Integer(default=0)
+
+    _template = (
+        '<div id="strip" style="line-height: 2; overflow-wrap: break-word; '
+        'padding: 0 10px;" '
+        "onclick=\"${script('click')}\">{{ html }}</div>"
+    )
+
+    _scripts = {
+        # A click anywhere in a span selects it: walk up from the event target
+        # to the nearest element carrying a ``data-index`` and store that index.
+        "click": """
+        let node = view._state.event.target
+        while (node && node.dataset.index === undefined) { node = node.parentElement }
+        if (node) { data.selected = parseInt(node.dataset.index) }
+        """,
+        # Move the selection outline to the selected span, client-side, so a
+        # selection change needs no re-render. Runs on every ``selected`` change
+        # and once after render (see ``render``).
+        "selected": """
+        for (const el of strip.children) {
+          el.style.outline = (parseInt(el.dataset.index) === data.selected)
+            ? "%s" : ""
+        }
+        """
+        % _TOKEN_STRIP_SELECTED_OUTLINE,
+        # Apply the initial selection outline once the spans are in the DOM.
+        "render": "self.selected()",
+    }
 
 
 class OutputViewer(Viewer):
@@ -297,8 +375,11 @@ class OutputViewer(Viewer):
         if signal == "hidden_states":
             return self._build_hidden_states_tab()
 
-        # Real content for the logits and attentions tabs is added in later
-        # steps; for now a stub marks the captured tab.
+        if signal == "logits":
+            return self._build_logits_tab()
+
+        # Real content for the attentions tab is added in a later step; for now
+        # a stub marks the captured tab.
         return self._tab_container(
             pn.pane.Markdown(
                 f"### {_SIGNAL_NAMES[signal].capitalize()} captured",
@@ -380,6 +461,259 @@ class OutputViewer(Viewer):
         )
 
         return self._tab_container(table)
+
+    def _build_logits_tab(self) -> pn.viewable.Viewable:
+        """Build the *Logits* tab: per-token output distributions for a prompt.
+
+        A searchable prompt selector sits at the top. Below it, on the left, the
+        selected prompt's completion is shown as a strip of clickable tokens
+        (alternating tints, the selected one outlined); on the right, a table
+        ranks the top tokens at the selected position by logit, showing each
+        token's id, string, logit, probability, and a probability bar. Above the
+        table, a line of metrics summarizes the selected position (chosen token,
+        its probability and rank, and the distribution's entropy).
+
+        Returns:
+            A Panel layout for inspecting the logits.
+        """
+        # ----- Prompt selector (top) ------------------------------------------
+        # Label each prompt by its (one-line) text; duplicate labels are
+        # disambiguated with a positional suffix so the selector's options -- and
+        # thus its selection -- stay unambiguous. The value is the generation's
+        # index.
+        labels = self._logits_prompt_labels()
+        prompt_select = pmui.Select(
+            label="Prompt",
+            options={label: index for index, label in enumerate(labels)},
+            value=0,
+            searchable=True,
+            margin=(5, 10),
+            sizing_mode="stretch_width",
+        )
+
+        # ----- Token strip (left) and table + metrics (right) -----------------
+        # The token strip is recreated (not mutated) whenever the prompt
+        # changes -- see ``_TokenStrip`` -- so it lives in a stable container
+        # that its rebuilds swap into.
+        # The strip scrolls within a fixed height so a long completion doesn't
+        # push the layout past the container; the "Response" label above stays
+        # fixed.
+        strip_container = pn.Column(
+            height=590, scroll=True, sizing_mode="stretch_width"
+        )
+        metrics = pn.pane.Markdown(
+            margin=(0, 10),
+            styles={"font-size": "1rem"},
+            sizing_mode="stretch_width",
+        )
+        table = pn.widgets.Tabulator(
+            titles={
+                "rank": "Rank",
+                "id": "ID",
+                "token": "Token",
+                "logit": "Logit",
+                "probability": "Probability",
+                "bar": "",
+            },
+            formatters={
+                "logit": {"type": "money", "precision": 3, "symbol": ""},
+                # Display the probability truncated to three decimals; the
+                # underlying value stays exact, so tiny probabilities show as
+                # ``0.000`` rather than an empty cell.
+                "probability": {"type": "money", "precision": 3, "symbol": ""},
+                # A separate, label-free column visualizes the probability
+                # (0..1) as a horizontal bar.
+                "bar": {
+                    "type": "progress",
+                    "min": 0,
+                    "max": 1,
+                    "color": _MATERIAL_COLORS["blue"],
+                },
+            },
+            # Rank and IDs are identifiers, not quantities: left-aligned. The
+            # numeric columns are right-aligned.
+            text_align={
+                "rank": "left",
+                "id": "left",
+                "logit": "right",
+                "probability": "right",
+            },
+            # Fixed widths for the rank, id, and the two numeric columns keep
+            # them compact; the token and bar columns absorb the remaining
+            # width.
+            widths={"rank": 70, "id": 110, "logit": 90, "probability": 110},
+            layout="fit_columns",
+            disabled=True,
+            pagination=None,
+            show_index=False,
+            # The rows are already ordered by logit; sorting columns would only
+            # scramble that meaningful ranking.
+            sortable=False,
+            stylesheets=[_TOKEN_COLUMN_STYLESHEET],
+            sizing_mode="stretch_width",
+            height=620,
+        )
+
+        left = pn.Column(
+            pn.pane.Markdown(
+                "**Response** \u00b7 token background shows entropy "
+                "(uncertainty), from light to deep red",
+                margin=(0, 10),
+                styles={"font-size": "1rem"},
+            ),
+            strip_container,
+            width=520,
+        )
+        right = pn.Column(metrics, table, sizing_mode="stretch_width")
+
+        # Stash for the update handlers, which receive only the change event.
+        # The token strip itself is created per prompt by ``_rebuild_logits_strip``.
+        self._logits_prompt_select = prompt_select
+        self._logits_strip_container = strip_container
+        self._logits_token_strip: _TokenStrip | None = None
+        self._logits_metrics = metrics
+        self._logits_table = table
+
+        # Selecting a prompt rebuilds the token strip (resetting to its first
+        # token); clicking a token refreshes the table and metrics.
+        prompt_select.param.watch(self._on_logits_prompt_change, "value")
+
+        # Initial render for the first prompt and its first token.
+        self._rebuild_logits_strip()
+        self._refresh_logits_position()
+
+        return self._tab_container(
+            prompt_select,
+            pn.Row(left, right, sizing_mode="stretch_width"),
+        )
+
+    def _logits_prompt_labels(self) -> list[str]:
+        """Build a unique, one-line label for each generation's prompt.
+
+        Returns:
+            One label per generation, in order, disambiguated with a positional
+            suffix when several prompts share the same text.
+        """
+        counts: dict[str, int] = {}
+        for generation in self.output.generations:
+            counts[generation.prompt_text] = counts.get(generation.prompt_text, 0) + 1
+        seen: dict[str, int] = {}
+        labels: list[str] = []
+        for generation in self.output.generations:
+            text = generation.prompt_text.replace("\n", " ")
+            if counts[generation.prompt_text] > 1:
+                seen[generation.prompt_text] = seen.get(generation.prompt_text, 0) + 1
+                text = f"{text} ({seen[generation.prompt_text]})"
+            labels.append(text)
+        return labels
+
+    def _on_logits_prompt_change(self, _event: Any) -> None:
+        """Rebuild the token strip and refresh for the newly selected prompt.
+
+        Args:
+            _event: The prompt-selector change event (unused).
+        """
+        self._rebuild_logits_strip()
+        self._refresh_logits_position()
+
+    def _on_logits_token_change(self, _event: Any) -> None:
+        """Refresh the table and metrics for the newly selected token.
+
+        Args:
+            _event: The token-strip selection event (unused).
+        """
+        self._refresh_logits_position()
+
+    def _rebuild_logits_strip(self) -> None:
+        """Create a fresh token strip for the selected prompt and mount it.
+
+        A new :class:`_TokenStrip` is built (rather than the existing one
+        mutated) because its token spans are baked in at construction (see
+        :class:`_TokenStrip`). Selection starts at the first token, and a
+        watcher refreshes the table/metrics on each click.
+        """
+        generation = self.output.generations[self._logits_prompt_select.value]
+        tokenizer = self.output.model.tokenizer
+        entropies = cast(torch.Tensor, generation.entropy)
+        spans = []
+        for index, token_id in enumerate(generation.generated_token_ids):
+            # Background shades each token by its entropy (uncertainty): low is
+            # near-transparent, high approaches saturated red, normalized
+            # against a fixed cap. A small right margin keeps adjacent tokens
+            # visually separated now that the background encodes entropy.
+            alpha = min(float(entropies[index]) / _ENTROPY_COLOR_CAP, 1.0)
+            # Decode each token to its real text, with whitespace made visible,
+            # in a monospace font. The text is inserted raw (not HTML-escaped):
+            # ReactiveHTML escapes the whole template once and the frontend
+            # decodes it once, a faithful round-trip that reproduces the exact
+            # characters -- so pre-escaping here would double-escape (e.g. ``&``
+            # showing as ``&amp;``).
+            text = _token_text(tokenizer, token_id)
+            spans.append(
+                f'<span data-index="{index}" '
+                f'style="background: rgba(244, 67, 54, {alpha:.3f}); '
+                "padding: 1px 0; margin-right: 2px; cursor: pointer; "
+                f'font-family: monospace; font-size: 1rem;">{text}</span>'
+            )
+        # Join with a zero-width space between tokens: it is an allowed line-
+        # break point, so lines wrap *between* tokens (a token itself breaks
+        # only via the container's ``overflow-wrap: break-word`` when it alone
+        # exceeds the width), while the spans stay plain inline -- keeping their
+        # backgrounds and the selection outline sized to the text.
+        strip = _TokenStrip(html="\u200b".join(spans), sizing_mode="stretch_width")
+        strip.param.watch(self._on_logits_token_change, "selected")
+        self._logits_token_strip = strip
+        self._logits_strip_container.objects = [strip]
+
+    def _refresh_logits_position(self) -> None:
+        """Refresh the table and metrics for the selected prompt and token.
+
+        The selected token's outline is moved client-side by the strip itself
+        (see :class:`_TokenStrip`), so only the table and metrics are updated
+        here.
+        """
+        generation = self.output.generations[self._logits_prompt_select.value]
+        assert self._logits_token_strip is not None
+        position = self._logits_token_strip.selected
+
+        token_ids = cast(torch.Tensor, generation.top_token_ids)[position]
+        logits = cast(torch.Tensor, generation.top_logits)[position]
+        probs = cast(torch.Tensor, generation.top_probs)[position]
+        entropy = float(cast(torch.Tensor, generation.entropy)[position])
+
+        tokenizer = self.output.model.tokenizer
+        ids = token_ids.tolist()
+        self._logits_table.value = pd.DataFrame(
+            {
+                # The rows are logit-ordered, so rank is the 1-based position.
+                "rank": range(1, len(ids) + 1),
+                "id": ids,
+                "token": [_token_text(tokenizer, token_id) for token_id in ids],
+                "logit": logits.float().tolist(),
+                "probability": probs.float().tolist(),
+                # A copy of the probability, rendered as a bar (see the ``bar``
+                # formatter). The exact value is kept; the formatter truncates
+                # the display.
+                "bar": probs.float().tolist(),
+            }
+        )
+
+        # Metrics for the chosen token at this position. Its rank and
+        # probability come from matching its id within the stored top-k; when it
+        # fell outside the top-k (rare, and only under sampling) they are simply
+        # omitted rather than shown as unavailable.
+        chosen_id = generation.generated_token_ids[position]
+        chosen_string = _token_text(tokenizer, chosen_id)
+        matches = (token_ids == chosen_id).nonzero()
+        if matches.numel():
+            rank = int(matches[0].item()) + 1
+            details = f" (rank {rank}, probability {float(probs[rank - 1]):.3f})"
+        else:
+            details = ""
+        self._logits_metrics.object = (
+            f"**Chosen token:** `{chosen_string}`{details} "
+            f"\u00b7 **Entropy:** {entropy:.3f} nats"
+        )
 
     def _build_hidden_states_tab(self) -> pn.viewable.Viewable:
         """Build the *Hidden States* tab: a dimensionality-reduced scatter plot.
