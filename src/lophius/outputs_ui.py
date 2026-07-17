@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import asyncio
 import html
+from collections import Counter
 from typing import Any, Callable, cast
 
 import markdown
@@ -19,7 +20,7 @@ from bokeh.models.widgets.tables import NumberFormatter
 from panel.reactive import ReactiveHTML
 from panel.viewable import Viewer
 
-from .outputs import Generation, Output
+from .outputs import Generation, Output, Outputs
 from .shared import (
     _MATERIAL_COLORS,
     _SEED,
@@ -226,12 +227,25 @@ class _TokenStrip(ReactiveHTML):
     *recreated* (not mutated) when its tokens change; only the selection outline
     moves without recreation, handled client-side by the ``selected`` script.
 
+    The spans are baked in *empty*; each token's text is set as the span's
+    ``textContent`` by the ``render`` script from the separate :attr:`tokens`
+    list. This is deliberate: the baked ``html`` is parsed as markup by the
+    frontend (htm), which neither renders a raw tag-like token such as
+    ``<think>`` (it is swallowed as an unknown element) nor decodes an escaped
+    one (``&lt;think&gt;`` would show verbatim). Assigning ``textContent``
+    instead treats every token purely as text, so tag-like tokens display
+    exactly as written; passing the tokens as a list (not a string) also keeps
+    them clear of Panel's string HTML sanitizer.
+
     Attributes:
-        html: The pre-rendered token spans (raw HTML).
+        html: The pre-rendered (empty) token spans (raw HTML).
+        tokens: The token strings, one per span, assigned as ``textContent``.
         selected: The index of the currently selected token.
     """
 
     html = param.String(default="")
+
+    tokens = param.List(default=[])
 
     selected = param.Integer(default=0)
 
@@ -259,8 +273,16 @@ class _TokenStrip(ReactiveHTML):
         }
         """
         % _TOKEN_STRIP_SELECTED_OUTLINE,
-        # Apply the initial selection outline once the spans are in the DOM.
-        "render": "self.selected()",
+        # Once the (empty) spans are in the DOM, fill each with its token's text
+        # via ``textContent`` -- so tag-like tokens (e.g. ``<think>``) show as
+        # literal text -- then apply the initial selection outline.
+        "render": """
+        for (const el of strip.children) {
+          const index = parseInt(el.dataset.index)
+          if (!isNaN(index)) { el.textContent = data.tokens[index] }
+        }
+        self.selected()
+        """,
     }
 
 
@@ -287,11 +309,18 @@ class OutputViewer(Viewer):
 
     output: Output
 
-    def __init__(self, output: Output, **params: Any) -> None:
+    def __init__(self, output: Output, defer_build: bool = True, **params: Any) -> None:
         """Initialize the viewer.
 
         Args:
             output: The output to display.
+            defer_build: Whether to build the UI itself, deferred past the
+                initial render behind a loading spinner. This is the default
+                for standalone use. A parent that drives the build (and the
+                loading state) itself -- notably :class:`OutputsViewer` --
+                passes ``False`` and calls :meth:`_ensure_built` directly, so
+                the inner viewer does not show a second, redundant spinner of
+                its own.
             **params: Additional parameters forwarded to the Panel ``Viewer``.
         """
         self.output = output
@@ -315,16 +344,21 @@ class OutputViewer(Viewer):
             sizing_mode="stretch_width",
         )
 
-        # Show a spinner immediately and build after the initial render (see
-        # ``_defer``), so the empty, blocked spinner renders first and the
-        # finished UI appears only once built. Building eagerly here would hand
-        # the browser a fully built tree with no spinner, during which controls
-        # such as the tab menu would not work while it mounts.
-        self._container.loading = True
-        _defer(self._build_and_reveal)
+        if defer_build:
+            # Standalone use: show a spinner immediately and build after the
+            # initial render (see ``_defer``), so the empty, blocked spinner
+            # renders first and the finished UI appears only once built.
+            # Building eagerly here would hand the browser a fully built tree
+            # with no spinner, during which controls such as the tab menu would
+            # not work while it mounts.
+            self._container.loading = True
+            _defer(self._build_and_reveal)
 
     def _build_and_reveal(self) -> None:
-        """Build the UI and clear the loading spinner."""
+        """Build the UI (if needed) and clear the loading spinner.
+
+        Used for standalone rendering, where this viewer owns its own spinner.
+        """
         self._ensure_built()
         self._container.loading = False
 
@@ -665,31 +699,37 @@ class OutputViewer(Viewer):
         tokenizer = self.output.model.tokenizer
         entropies = cast(torch.Tensor, generation.entropy)
         spans = []
-        for index, token_id in enumerate(generation.generated_token_ids):
+        # Decode each token to its real text, with whitespace made visible. The
+        # text is *not* baked into the span markup: the spans are emitted empty
+        # and their text is set as ``textContent`` on the frontend from the
+        # ``tokens`` list below, so a tag-like token (e.g. ``<think>``) shows
+        # as literal text rather than being parsed as HTML (see ``_TokenStrip``).
+        tokens = [
+            _token_text(tokenizer, token_id)
+            for token_id in generation.generated_token_ids
+        ]
+        for index in range(len(tokens)):
             # Background shades each token by its entropy (uncertainty): low is
             # near-transparent, high approaches saturated red, normalized
             # against a fixed cap. A small right margin keeps adjacent tokens
             # visually separated now that the background encodes entropy.
             alpha = min(float(entropies[index]) / _ENTROPY_COLOR_CAP, 1.0)
-            # Decode each token to its real text, with whitespace made visible,
-            # in a monospace font. The text is inserted raw (not HTML-escaped):
-            # ReactiveHTML escapes the whole template once and the frontend
-            # decodes it once, a faithful round-trip that reproduces the exact
-            # characters -- so pre-escaping here would double-escape (e.g. ``&``
-            # showing as ``&amp;``).
-            text = _token_text(tokenizer, token_id)
             spans.append(
                 f'<span data-index="{index}" '
                 f'style="background: rgba(244, 67, 54, {alpha:.3f}); '
                 "padding: 1px 0; margin-right: 2px; cursor: pointer; "
-                f'font-family: monospace; font-size: 1rem;">{text}</span>'
+                'font-family: monospace; font-size: 1rem;"></span>'
             )
         # Join with a zero-width space between tokens: it is an allowed line-
         # break point, so lines wrap *between* tokens (a token itself breaks
         # only via the container's ``overflow-wrap: break-word`` when it alone
         # exceeds the width), while the spans stay plain inline -- keeping their
         # backgrounds and the selection outline sized to the text.
-        strip = _TokenStrip(html="\u200b".join(spans), sizing_mode="stretch_width")
+        strip = _TokenStrip(
+            html="\u200b".join(spans),
+            tokens=tokens,
+            sizing_mode="stretch_width",
+        )
         strip.param.watch(self._on_logits_token_change, "selected")
         self._logits_token_strip = strip
         self._logits_strip_container.objects = [strip]
@@ -1508,4 +1548,139 @@ class OutputViewer(Viewer):
             The stable container built in ``__init__``, which shows a loading
             spinner until its deferred content (the tab menu and tabs) is built.
         """
+        return self._container
+
+
+class OutputsViewer(Viewer):
+    """A Panel viewer that renders an :class:`Outputs` collection.
+
+    The viewer shows a :class:`panel_material_ui.Select` above an
+    :class:`OutputViewer`. The select switches between the wrapped outputs (by
+    their producing model's source), and the ``OutputViewer`` below it displays
+    whichever output is currently selected. This mirrors
+    :class:`~lophius.models_ui.ModelsViewer`.
+
+    Attributes:
+        outputs: The output collection being displayed.
+    """
+
+    outputs: Outputs
+
+    def __init__(self, outputs: Outputs, **params: Any) -> None:
+        """Initialize the viewer.
+
+        Args:
+            outputs: The output collection to display.
+            **params: Additional parameters forwarded to the Panel ``Viewer``.
+        """
+        self.outputs = outputs
+        super().__init__(**params)
+
+        # Build a distinct display label for each output, keyed on its
+        # producing model's ``source``, mapping it to a persistent
+        # ``OutputViewer``. Several outputs can share the same source (e.g. the
+        # same checkpoint loaded twice with different kwargs), so duplicate
+        # labels are disambiguated with a positional suffix to keep the
+        # select's options -- and thus its selection -- unambiguous. The
+        # viewers are created once and reused, so per-output UI state (active
+        # tab and any captured signals) persists across switching.
+        self._viewers: dict[str, OutputViewer] = {}
+        label_counts: Counter[str] = Counter(
+            output.model.source for output in outputs.outputs
+        )
+        seen: Counter[str] = Counter()
+        for output in outputs.outputs:
+            label = output.model.source
+            if label_counts[label] > 1:
+                seen[label] += 1
+                label = f"{label} ({seen[label]})"
+            # ``defer_build=False``: this viewer, not the inner
+            # ``OutputViewer``, drives the build (in ``_build_all``) and owns
+            # the single loading spinner, so the inner viewer never shows a
+            # spinner of its own.
+            self._viewers[label] = OutputViewer(output, defer_build=False)
+
+        # A stable wrapper column that mounts every ``OutputViewer`` at once
+        # (see ``_build_all``); only the selected one is left visible.
+        # Switching the select just toggles which is visible (see
+        # ``_on_select_change``). ``min_height`` matches the inner
+        # ``OutputViewer`` container's pinned height so the wrapper reserves the
+        # viewer's space while it is still empty during the initial build,
+        # rather than collapsing to nothing and making the loading spinner
+        # cover only the select.
+        self._viewer_container = pn.Column(
+            min_height=_VIEWER_HEIGHT,
+            sizing_mode="stretch_width",
+        )
+
+        self._select = pmui.Select(
+            options=list(self._viewers),
+            value=next(iter(self._viewers)),
+            label="Model",
+            margin=(5, 10),
+            sizing_mode="stretch_width",
+        )
+        self._select.param.watch(self._on_select_change, "value")
+
+        # The overall container (select + viewer) returned by ``__panel__``. Its
+        # ``loading`` flag shows a spinner over the whole viewer (the select
+        # included) during the one-time initial build in ``_build_all``. Once
+        # built, switching outputs is an instant visibility toggle that needs
+        # no spinner (see ``_on_select_change``).
+        self._container = pn.Column(
+            self._select,
+            self._viewer_container,
+            sizing_mode="stretch_width",
+        )
+
+        # Build and mount every inner viewer up front, deferred behind the
+        # spinner, so that switching later is a trivial, instant visibility
+        # toggle. Both the building and the mounting are heavy, and doing
+        # either from the select's change callback stalls the kernel's comm
+        # channel enough to make subsequent switches (and tab switches)
+        # unreliable; doing it all once, at init, keeps every later switch a
+        # pure visibility toggle that does no heavy work.
+        self._container.loading = True
+        _defer(self._build_all)
+
+    def _build_all(self) -> None:
+        """Build and mount every inner viewer; show the initially selected one.
+
+        Deferred behind the loading spinner by ``__init__``. Every viewer is
+        built *and mounted* here at once; only the selected one is left
+        visible. Switching then merely toggles visibility (see
+        ``_on_select_change``), doing no build or mount/unmount work.
+        """
+        try:
+            selected = self._select.value
+            for label, viewer in self._viewers.items():
+                viewer._ensure_built()
+                viewer._container.visible = label == selected
+            # Mount all viewers at once; only the selected one is visible.
+            self._viewer_container.objects = list(self._viewers.values())
+        finally:
+            self._container.loading = False
+
+    def _on_select_change(self, event: Any) -> None:
+        """Display the output selected in the model selector.
+
+        A trivial, synchronous visibility toggle over the pre-built,
+        pre-mounted viewers (see ``_build_all``): it does no heavy work, so no
+        spinner is needed and there is nothing slow to wait for.
+
+        Args:
+            event: The parameter-change event carrying the newly selected label.
+        """
+        for label, viewer in self._viewers.items():
+            viewer._container.visible = label == event.new
+
+    def __panel__(self) -> pn.viewable.Viewable:
+        """Return the Panel object used to render this viewer.
+
+        Returns:
+            The renderable Panel layout: a model selector above the
+            :class:`OutputViewer` for the currently selected output.
+        """
+        # The stable container built in ``__init__`` (select + viewer), whose
+        # loading spinner covers both during the one-time initial build.
         return self._container

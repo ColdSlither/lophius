@@ -15,6 +15,7 @@ from .models import ModelSpec as ModelSpec
 from .models_ui import _module_color_css
 from .outputs import Generation as Generation
 from .outputs import Output as Output
+from .outputs import Outputs as Outputs
 from .prompts import Prompts as Prompts
 
 _CSS_PATH = Path(__file__).parent / "styles.css"

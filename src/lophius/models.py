@@ -44,7 +44,7 @@ if TYPE_CHECKING:
     # Imported for annotations only. At runtime ``generate`` imports these
     # lazily from ``outputs`` (which imports :class:`Model` from this module),
     # so a top-level import here would create a circular import.
-    from .outputs import Generation, Output
+    from .outputs import Generation, Output, Outputs
 
 # Substrings used to heuristically classify modules by their role. These two
 # are used by :class:`Model` itself (to enumerate attention and normalization
@@ -1760,6 +1760,97 @@ class Models:
     def __iter__(self) -> Iterator[Model]:
         """Iterate over the wrapped models, in order."""
         return iter(self.models)
+
+    def __call__(
+        self,
+        prompts: str | list[str] | Prompts | dict[str, str | list[str] | Prompts],
+        system_prompt: str | None = None,
+        return_logits: bool = True,
+        return_hidden_states: bool = False,
+        return_attentions: bool = False,
+        batch_size: int | None = None,
+        generation_kwargs: dict[str, Any] | None = None,
+        show_progress: bool = True,
+        top_logits: int = 100,
+    ) -> Outputs:
+        """Alias for :meth:`generate`, so a collection can be called directly.
+
+        Calling ``models(prompts, ...)`` is exactly equivalent to
+        ``models.generate(prompts, ...)``; see :meth:`generate` for the full
+        description of the arguments and the returned :class:`Outputs`.
+        """
+        return self.generate(
+            prompts,
+            system_prompt=system_prompt,
+            return_logits=return_logits,
+            return_hidden_states=return_hidden_states,
+            return_attentions=return_attentions,
+            batch_size=batch_size,
+            generation_kwargs=generation_kwargs,
+            show_progress=show_progress,
+            top_logits=top_logits,
+        )
+
+    def generate(
+        self,
+        prompts: str | list[str] | Prompts | dict[str, str | list[str] | Prompts],
+        system_prompt: str | None = None,
+        return_logits: bool = True,
+        return_hidden_states: bool = False,
+        return_attentions: bool = False,
+        batch_size: int | None = None,
+        generation_kwargs: dict[str, Any] | None = None,
+        show_progress: bool = True,
+        top_logits: int = 100,
+    ) -> Outputs:
+        """Generate for the same prompts with every wrapped model.
+
+        Each model runs :meth:`Model.generate` on the *same* prompts and
+        settings, so the resulting :class:`Outputs` collects one
+        :class:`Output` per model -- in :attr:`models` order -- all produced
+        with identical generation parameters, ready to be compared side by side
+        in the viewer. Every argument is forwarded unchanged to each model's
+        :meth:`Model.generate`; see it for their full description and the shape
+        of each :class:`Output`.
+
+        Args:
+            prompts: The prompts to generate for, in any of the forms accepted
+                by :meth:`Model.generate`.
+            system_prompt: An optional system prompt prepended to every prompt.
+            return_logits: Whether to capture per-step logits.
+            return_hidden_states: Whether to capture first-token hidden states.
+            return_attentions: Whether to capture the prompt's attentions.
+            batch_size: An explicit batch size, or ``None`` to discover one
+                automatically (independently per model).
+            generation_kwargs: Optional keyword arguments forwarded to
+                ``generate``.
+            show_progress: Whether to display a progress bar over the prompts.
+            top_logits: The number of highest-logit tokens to keep per generated
+                position when capturing logits.
+
+        Returns:
+            An :class:`Outputs` holding one :class:`Output` per wrapped model,
+            in :attr:`models` order.
+        """
+        # Imported lazily to break the circular import: ``outputs`` imports
+        # ``Model`` from this module for its stored reference and annotations.
+        from .outputs import Outputs
+
+        outputs = [
+            model.generate(
+                prompts,
+                system_prompt=system_prompt,
+                return_logits=return_logits,
+                return_hidden_states=return_hidden_states,
+                return_attentions=return_attentions,
+                batch_size=batch_size,
+                generation_kwargs=generation_kwargs,
+                show_progress=show_progress,
+                top_logits=top_logits,
+            )
+            for model in self.models
+        ]
+        return Outputs(outputs)
 
     @property
     def chat(self) -> Viewer:

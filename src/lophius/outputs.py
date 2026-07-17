@@ -4,7 +4,7 @@
 from __future__ import annotations
 
 from collections.abc import Iterable, Iterator
-from typing import TYPE_CHECKING, Any, cast
+from typing import TYPE_CHECKING, Any, cast, overload
 
 import torch
 from transformers.generation.logits_process import LogitsProcessor
@@ -677,3 +677,124 @@ class Output:
         from .outputs_ui import OutputViewer
 
         return OutputViewer(self)._repr_mimebundle_(include, exclude)
+
+
+class Outputs:
+    """A wrapper around multiple :class:`Output` objects.
+
+    An ``Outputs`` object holds a collection of outputs and exists to display
+    and compare them together. It is the multi-model analogue of an
+    :class:`Output`: :meth:`Models.generate` produces one, collecting the
+    :class:`Output` of every model for the same prompts and settings so the
+    per-model results can be viewed side by side.
+
+    Unlike :class:`Models`, this performs no loading or processing: it simply
+    wraps an already-produced list of :class:`Output` objects.
+
+    Attributes:
+        outputs: The wrapped outputs.
+    """
+
+    outputs: list[Output]
+
+    def __init__(self, outputs: list[Output]) -> None:
+        """Wrap a list of outputs.
+
+        Args:
+            outputs: The outputs to wrap, in order (typically one per model, as
+                produced by :meth:`Models.generate`).
+
+        Raises:
+            ValueError: If ``outputs`` is empty, since an ``Outputs`` collection
+                must contain at least one output.
+        """
+        # An ``Outputs`` collection is meaningless without any outputs to act
+        # on. Copy the list so the caller's list is not retained or mutated.
+        if not outputs:
+            raise ValueError("'outputs' must contain at least one output.")
+        self.outputs = list(outputs)
+
+    def __len__(self) -> int:
+        """Return the number of wrapped outputs."""
+        return len(self.outputs)
+
+    @overload
+    def __getitem__(self, index: int) -> Output: ...
+
+    @overload
+    def __getitem__(self, index: slice) -> Outputs: ...
+
+    @overload
+    def __getitem__(self, index: str) -> Output | Outputs: ...
+
+    def __getitem__(self, index: int | slice | str) -> Output | Outputs:
+        """Return the output(s) selected by an index, slice, or model source.
+
+        Mirroring :meth:`Models.__getitem__`: indexing with a single integer
+        returns the corresponding :class:`Output`; a slice returns a new
+        :class:`Outputs` holding the selected outputs (reused as-is); and a
+        string selects outputs by their producing model's
+        :attr:`Model.source`, returning that :class:`Output` for a single match
+        or a new :class:`Outputs` of all matches (in order) for several.
+
+        Args:
+            index: An integer index, a slice, or a model source string.
+
+        Returns:
+            The :class:`Output` at an integer index; a new :class:`Outputs` for
+            a slice; and, for a source string, the matching :class:`Output`
+            (one match) or an :class:`Outputs` of all matches (several).
+
+        Raises:
+            ValueError: If ``index`` is a slice that selects no outputs, since
+                an :class:`Outputs` collection must contain at least one output.
+            KeyError: If ``index`` is a source string that matches no output.
+        """
+        if isinstance(index, slice):
+            selected = self.outputs[index]
+            # An ``Outputs`` collection must be non-empty, so reject a slice
+            # that selects nothing rather than letting the constructor raise a
+            # less specific error.
+            if not selected:
+                raise ValueError("Slice selects no outputs.")
+            return Outputs(selected)
+
+        if isinstance(index, str):
+            # Select every output whose model was loaded from the given source,
+            # preserving order.
+            matches = [
+                output for output in self.outputs if output.model.source == index
+            ]
+            if not matches:
+                raise KeyError(index)
+            # A lone match is returned as a bare ``Output``; several matches are
+            # wrapped in a new ``Outputs`` collection (reusing the instances).
+            if len(matches) == 1:
+                return matches[0]
+            return Outputs(matches)
+
+        return self.outputs[index]
+
+    def __iter__(self) -> Iterator[Output]:
+        """Iterate over the wrapped outputs, in order."""
+        return iter(self.outputs)
+
+    def _repr_mimebundle_(
+        self,
+        include: Iterable[str] | None = None,
+        exclude: Iterable[str] | None = None,
+    ) -> Any:
+        """Render a rich representation of the outputs for notebook environments.
+
+        Args:
+            include: MIME types to include in the bundle.
+            exclude: MIME types to exclude from the bundle.
+
+        Returns:
+            The MIME bundle produced by the associated :class:`OutputsViewer`.
+        """
+        # Imported lazily to break the circular import: ``outputs_ui`` imports
+        # ``Outputs`` from this module for its type annotations.
+        from .outputs_ui import OutputsViewer
+
+        return OutputsViewer(self)._repr_mimebundle_(include, exclude)
