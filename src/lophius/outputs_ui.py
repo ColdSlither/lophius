@@ -4,6 +4,7 @@
 from __future__ import annotations
 
 import asyncio
+import html
 from typing import Any, Callable, cast
 
 import markdown
@@ -14,10 +15,11 @@ import param
 import plotly.graph_objects as go
 import torch
 import torchdr
+from bokeh.models.widgets.tables import NumberFormatter
 from panel.reactive import ReactiveHTML
 from panel.viewable import Viewer
 
-from .outputs import Output
+from .outputs import Generation, Output
 from .shared import (
     _MATERIAL_COLORS,
     _SEED,
@@ -169,6 +171,40 @@ _ENTROPY_COLOR_CAP = 4.6
 # Solid, slightly transparent black, to stand out against the red entropy
 # backgrounds.
 _TOKEN_STRIP_SELECTED_OUTLINE = "3px solid rgba(0, 0, 0, 0.7)"
+
+# Colors distinguishing the attention matrix's two axes: keys (columns) and
+# queries (rows). Dark Material shades (red 900, green 900), chosen to stand
+# well apart from each other and from the blue cell-background gradient.
+_ATTENTION_KEY_COLOR = "#b71c1c"
+_ATTENTION_QUERY_COLOR = "#1b5e20"
+
+# Styles the attention matrix: a small monospace font, with character-level
+# wrapping of the (possibly long) token labels, so the fixed-width cells stay a
+# compact, readable grid.
+_ATTENTION_MATRIX_STYLESHEET = """
+.tabulator-cell, .tabulator-col-title {
+    font-family: monospace;
+    font-size: 0.7rem;
+    word-break: break-all;
+}
+/* Tabulator sets the column title to ``nowrap`` with ellipsis by default;
+   override so long token headers wrap instead of being clipped. */
+.tabulator-col-title {
+    white-space: normal !important;
+    text-overflow: clip !important;
+}
+/* Distinguish the two axes by color, both bold: column (key) headers in dark
+   red, row (query) headers in dark green -- chosen dark and far apart from each
+   other and from the blue cell gradient. */
+.tabulator-col-title {
+    color: %(key)s;
+    font-weight: bold;
+}
+.tabulator-cell[tabulator-field="index"] {
+    color: %(query)s;
+    font-weight: bold;
+}
+""" % {"key": _ATTENTION_KEY_COLOR, "query": _ATTENTION_QUERY_COLOR}
 
 
 class _TokenStrip(ReactiveHTML):
@@ -378,14 +414,7 @@ class OutputViewer(Viewer):
         if signal == "logits":
             return self._build_logits_tab()
 
-        # Real content for the attentions tab is added in a later step; for now
-        # a stub marks the captured tab.
-        return self._tab_container(
-            pn.pane.Markdown(
-                f"### {_SIGNAL_NAMES[signal].capitalize()} captured",
-                margin=(0, 10),
-            )
-        )
+        return self._build_attentions_tab()
 
     def _build_responses_tab(self) -> pn.viewable.Viewable:
         """Build the *Responses* tab: a table of prompts and their completions.
@@ -481,7 +510,7 @@ class OutputViewer(Viewer):
         # disambiguated with a positional suffix so the selector's options -- and
         # thus its selection -- stay unambiguous. The value is the generation's
         # index.
-        labels = self._logits_prompt_labels()
+        labels = self._prompt_labels()
         prompt_select = pmui.Select(
             label="Prompt",
             options={label: index for index, label in enumerate(labels)},
@@ -587,7 +616,7 @@ class OutputViewer(Viewer):
             pn.Row(left, right, sizing_mode="stretch_width"),
         )
 
-    def _logits_prompt_labels(self) -> list[str]:
+    def _prompt_labels(self) -> list[str]:
         """Build a unique, one-line label for each generation's prompt.
 
         Returns:
@@ -1136,6 +1165,255 @@ class OutputViewer(Viewer):
             legend_html = ""
 
         return figure, legend_html
+
+    def _build_attentions_tab(self) -> pn.viewable.Viewable:
+        """Build the *Attentions* tab: the prompt's self-attention as a heatmap.
+
+        A searchable prompt selector sits at the top and a layer menu on the
+        left, mirroring the Logits and Hidden States tabs. A head selector
+        (defaulting to the mean over heads) sits above a table showing the
+        chosen layer/head's ``(query, key)`` attention matrix: rows are query
+        tokens, columns are key tokens, and each cell's background shades its
+        weight (per-matrix min-max). The causal upper triangle is left blank.
+
+        The head selector is repopulated whenever the layer changes, since a
+        hybrid model's layers may differ in head count or lack attention
+        entirely.
+
+        Returns:
+            A Panel layout for inspecting the attention weights.
+        """
+        # ----- Prompt selector (top) ------------------------------------------
+        labels = self._prompt_labels()
+        prompt_select = pmui.Select(
+            label="Prompt",
+            options={label: index for index, label in enumerate(labels)},
+            value=0,
+            searchable=True,
+            margin=(5, 10),
+            sizing_mode="stretch_width",
+        )
+
+        # ----- Layer menu (left) ----------------------------------------------
+        # One entry per captured attention layer, deepest-first, defaulting to
+        # the last. ``prompt_attentions`` is compact (attention layers only), so
+        # a menu position indexes it directly, while the label shows the layer's
+        # *true* (1-based) position from ``attention_layer_indices`` -- which for
+        # a hybrid model is not consecutive.
+        first = self.output.generations[0]
+        true_indices = cast(list, first.attention_layer_indices)
+        num_attn_layers = len(cast(list, first.prompt_attentions))
+        # Menu positions map to compact ``prompt_attentions`` indices, listed
+        # deepest-first.
+        self._attn_positions = list(range(num_attn_layers - 1, -1, -1))
+        layer_menu = pmui.MenuList(
+            items=[
+                {"label": f"Layer {true_indices[position] + 1}", "icon": None}
+                for position in self._attn_positions
+            ],
+            active=0,
+            color="primary",
+            width=180,
+            height=700,
+            styles={"overflow-y": "auto"},
+        )
+
+        # ----- Head selector (above the matrix) -------------------------------
+        head_select = pmui.Select(
+            label="Head",
+            options={"Mean": -1},
+            value=-1,
+            margin=(5, 10),
+            sizing_mode="stretch_width",
+        )
+
+        # ----- Matrix ---------------------------------------------------------
+        # The matrix Tabulator is recreated (not mutated) on each change: a
+        # fresh table renders wholesale, whereas updating an existing table's
+        # ``value`` diffs and re-patches every cell (slow for a large matrix,
+        # causing a multi-second delay), and construction is also the clean path
+        # for applying the per-matrix ``Styler``. It lives in a stable container
+        # the rebuilds swap into.
+        matrix_container = pn.Column(sizing_mode="stretch_width")
+
+        right = pn.Column(head_select, matrix_container, sizing_mode="stretch_width")
+
+        self._attn_prompt_select = prompt_select
+        self._attn_layer_menu = layer_menu
+        self._attn_head_select = head_select
+        self._attn_matrix_container = matrix_container
+
+        prompt_select.param.watch(self._on_attn_layer_change, "value")
+        layer_menu.param.watch(self._on_attn_layer_change, "active")
+        head_select.param.watch(self._on_attn_head_change, "value")
+
+        # Populate the head selector for the initial layer and render.
+        self._refresh_attn_heads()
+        self._refresh_attn_matrix()
+
+        return self._tab_container(
+            prompt_select,
+            pn.Row(layer_menu, right, sizing_mode="stretch_width"),
+        )
+
+    def _attn_selection(self) -> tuple[Generation, int]:
+        """Return the selected generation and layer index for the Attentions tab.
+
+        Returns:
+            The selected :class:`Generation` and the position (into its compact
+            ``prompt_attentions`` list) currently chosen in the layer menu.
+        """
+        generation = self.output.generations[self._attn_prompt_select.value]
+        active = self._attn_layer_menu.active
+        if isinstance(active, tuple):
+            active = active[0] if active else 0
+        return generation, self._attn_positions[active or 0]
+
+    def _on_attn_layer_change(self, _event: Any) -> None:
+        """Repopulate the head selector for the new layer, then redraw.
+
+        Args:
+            _event: The prompt- or layer-selector change event (unused).
+        """
+        self._refresh_attn_heads()
+        self._refresh_attn_matrix()
+
+    def _on_attn_head_change(self, _event: Any) -> None:
+        """Redraw the matrix for the newly selected head.
+
+        Args:
+            _event: The head-selector change event (unused).
+        """
+        self._refresh_attn_matrix()
+
+    def _refresh_attn_heads(self) -> None:
+        """Repopulate the head selector for the current prompt and layer.
+
+        Offers ``Mean`` (the default) plus one entry per head of the selected
+        layer's attention. The number of heads can differ between layers in a
+        hybrid model, so this runs on every layer change.
+        """
+        generation, position = self._attn_selection()
+        attention = cast(list, generation.prompt_attentions)[position]
+        options: dict[str, int] = {"Mean": -1}
+        for head in range(attention.shape[0]):
+            options[f"Head {head}"] = head
+        # Reset to ``Mean`` whenever the options change, so a stale head index
+        # from a previous layer can't select out of range.
+        self._attn_head_select.options = options
+        self._attn_head_select.value = -1
+
+    def _refresh_attn_matrix(self) -> None:
+        """Redraw the attention matrix for the current prompt, layer, and head.
+
+        Builds a ``(query, key)`` table -- query tokens as the row index, key
+        tokens as the columns -- of the selected head's weights (or their mean
+        over heads), colored per-matrix by weight with the causal upper triangle
+        left blank.
+        """
+        generation, position = self._attn_selection()
+        attention = cast(list, generation.prompt_attentions)[position]
+
+        head = self._attn_head_select.value
+        # ``(num_heads, q, k)`` -> ``(q, k)``: mean over heads, or one head.
+        weights = attention.float()
+        weights = weights.mean(0) if head == -1 else weights[head]
+
+        # Blank the causal upper triangle (a query never attends to later keys)
+        # by setting it to NaN.
+        weights = weights.masked_fill(
+            torch.triu(torch.ones_like(weights, dtype=torch.bool), diagonal=1),
+            float("nan"),
+        )
+
+        # Color from 0 up to a high percentile of the real weights rather than
+        # the maximum: a query attending almost entirely to one key (e.g. the
+        # first token, which can only attend to itself, giving 1.0) would
+        # otherwise saturate the scale and wash out every subtler weight.
+        # Cells above ``vmax`` simply clip to the deepest color. The percentile
+        # is taken over the finite (lower-triangular) weights only; the NaN
+        # upper triangle is excluded, and a degenerate all-equal matrix falls
+        # back to a positive ``vmax`` so a gradient is still produced.
+        finite = weights[~torch.isnan(weights)]
+        vmin = 0.0
+        vmax = float(torch.quantile(finite, 0.99))
+        if vmax <= vmin:
+            vmax = float(finite.max()) or 1.0
+
+        tokenizer = self.output.model.tokenizer
+        tokens = [
+            _token_text(tokenizer, token_id) for token_id in generation.prompt_token_ids
+        ]
+        # Columns need unique keys (repeated tokens would collide), so key them
+        # by position; the displayed column title is the plain token (see
+        # ``titles`` below). The row index shows the plain token directly
+        # (duplicate index labels are fine).
+        columns = [str(column) for column in range(len(tokens))]
+        # The row index shows the token directly, but a Styler requires unique
+        # index labels (repeated tokens are common), so disambiguate duplicates
+        # with trailing zero-width spaces -- invisible, so each row still reads
+        # as its token.
+        index = [token + "\u200b" * position for position, token in enumerate(tokens)]
+
+        # ``index``/``columns`` are typed as ``Axes``, which does not admit a
+        # plain ``list[str]``; cast to satisfy the checker.
+        frame = pd.DataFrame(
+            weights.numpy(),
+            index=cast(Any, index),
+            columns=cast(Any, columns),
+        )
+        # Only the background gradient is taken from the ``Styler``; Panel
+        # ignores a styler's ``.format``, so the fixed three-decimal display is
+        # done with a Tabulator number formatter (below) instead.
+        styler = frame.style.background_gradient(cmap="Blues", vmin=vmin, vmax=vmax)
+
+        # Column titles show the plain token (the field is the position); the
+        # index (corner) header names the two axes with direction arrows --
+        # ``Key \u2192`` (columns go right) above ``\u2193 Query`` (rows go
+        # down) -- each arrow bound to its word so the meaning survives
+        # wrapping. Titles render as HTML, so the ``<br>`` forces the two lines,
+        # and the token titles are escaped (a tag-like token such as
+        # ``<think>`` would otherwise vanish); the row index renders as text and
+        # needs no escaping. A fresh Tabulator is built from the ``Styler`` and
+        # swapped in (see ``_build_attentions_tab``).
+        # ``Key`` inherits the column-title color; ``Query`` is colored inline
+        # to match the row headers.
+        titles = {
+            "index": (
+                "Key \u2192<br><br>"
+                f'<span style="color: {_ATTENTION_QUERY_COLOR}">'
+                "\u2193 Query</span>"
+            )
+        }
+        titles.update((col, html.escape(token)) for col, token in zip(columns, tokens))
+        # Fixed three decimals so trailing zeros keep the numbers aligned; the
+        # blank causal upper triangle (NaN) renders empty. A bokeh
+        # ``NumberFormatter`` (passed as an object, not a Tabulator ``{"type":
+        # ...}`` dict) is used because it honors ``nan_format`` -- the Tabulator
+        # ``money`` formatter ignores it and shows ``NaN``.
+        formatters = {
+            col: NumberFormatter(format="0.000", nan_format="", text_align="right")
+            for col in columns
+        }
+        matrix = pn.widgets.Tabulator(
+            styler,
+            titles=titles,
+            formatters=formatters,
+            # A uniform fixed column width reads as a clean grid; ``fit_data``
+            # sizing looked ragged.
+            widths=76,
+            disabled=True,
+            pagination=None,
+            show_index=True,
+            # Freeze the query-token index column so it stays visible when
+            # scrolling right; column headers are sticky by default.
+            frozen_columns=["index"],
+            sortable=False,
+            stylesheets=[_ATTENTION_MATRIX_STYLESHEET],
+            sizing_mode="stretch_width",
+            height=620,
+        )
+        self._attn_matrix_container.objects = [matrix]
 
     def _build_capture_placeholder(self, signal: str) -> pn.viewable.Viewable:
         """Build the placeholder for a tab whose signal was not captured.

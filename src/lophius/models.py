@@ -766,6 +766,7 @@ class Model:
                     )
                 if return_attentions:
                     generation.prompt_attentions = prefill.prompt_attentions
+                    generation.attention_layer_indices = prefill.attention_layer_indices
 
         return Output(
             model=self,
@@ -1114,6 +1115,7 @@ class Model:
             attention_mask=inputs["attention_mask"],
             prompt_length=prompt_length,
             tokenizer=self.tokenizer,
+            attention_layer_indices=self.attention_layer_indices,
             logits_capturer=logits_capturer,
         )
 
@@ -1238,6 +1240,36 @@ class Model:
             A list with one class per layer, in layer order.
         """
         return [type(layer) for layer in self.layers]
+
+    @property
+    def attention_layer_indices(self) -> list[int]:
+        """The indices of the decoder layers that contain an attention module.
+
+        A layer is considered an attention layer when any of its submodules is
+        classified as attention (by the same name heuristic as
+        :attr:`attention_classes`). For a homogeneous model this is every layer;
+        for a hybrid model that interleaves attention with other block types
+        (e.g. gated-delta-net or Mamba layers) it is the subset that actually
+        attends.
+
+        This is what maps the *compact* sequence of captured attentions (which
+        includes only the attention layers) back to their true layer positions,
+        so a hybrid model's attentions are labeled with their real layer
+        numbers rather than consecutive ones.
+
+        Returns:
+            The zero-based indices of the attention-bearing decoder layers, in
+            layer order.
+        """
+        indices: list[int] = []
+        for index, layer in enumerate(self.layers):
+            if any(
+                hint in type(module).__name__.lower()
+                for module in layer.modules()
+                for hint in _ATTENTION_NAME_HINTS
+            ):
+                indices.append(index)
+        return indices
 
     @property
     def model_type(self) -> str | None:

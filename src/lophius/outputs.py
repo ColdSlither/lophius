@@ -156,9 +156,17 @@ class Generation:
             hidden)`` (the extra layer is the embedding output), or ``None`` if
             hidden states were not captured.
         prompt_attentions: The prompt's self-attention weights from the prefill
-            step, of shape ``(num_layers, num_heads, prompt_len, prompt_len)``
-            over the (unpadded) prompt positions, or ``None`` if attentions were
-            not captured.
+            step: a list with one entry per *attention* layer, each a tensor of
+            shape ``(num_heads, prompt_len, prompt_len)`` over the (unpadded)
+            prompt positions. Stored per-layer (not stacked) because layers may
+            differ in head count. Only attention-bearing layers appear, in
+            order; the corresponding true layer numbers are in
+            :attr:`attention_layer_indices`. ``None`` if attentions were not
+            captured.
+        attention_layer_indices: The zero-based decoder-layer index of each
+            entry in :attr:`prompt_attentions`, so a hybrid model's attentions
+            can be labeled with their real layer numbers. ``None`` if attentions
+            were not captured.
     """
 
     group: str
@@ -173,7 +181,8 @@ class Generation:
     top_probs: torch.Tensor | None
     entropy: torch.Tensor | None
     first_token_hidden_states: torch.Tensor | None
-    prompt_attentions: torch.Tensor | None
+    prompt_attentions: list[torch.Tensor] | None
+    attention_layer_indices: list[int] | None
 
     def __init__(
         self,
@@ -189,7 +198,8 @@ class Generation:
         top_probs: torch.Tensor | None = None,
         entropy: torch.Tensor | None = None,
         first_token_hidden_states: torch.Tensor | None = None,
-        prompt_attentions: torch.Tensor | None = None,
+        prompt_attentions: list[torch.Tensor] | None = None,
+        attention_layer_indices: list[int] | None = None,
     ) -> None:
         """Store the completion and captured signals for a single prompt.
 
@@ -210,6 +220,7 @@ class Generation:
         self.entropy = entropy
         self.first_token_hidden_states = first_token_hidden_states
         self.prompt_attentions = prompt_attentions
+        self.attention_layer_indices = attention_layer_indices
 
     @property
     def num_prompt_tokens(self) -> int:
@@ -230,6 +241,7 @@ class Generation:
         attention_mask: torch.Tensor,
         prompt_length: int,
         tokenizer: PreTrainedTokenizerBase,
+        attention_layer_indices: list[int],
         logits_capturer: _TopLogitsCapturer | None = None,
     ) -> list[Generation]:
         """Split a batched generation result into per-prompt ``Generation``s.
@@ -251,6 +263,9 @@ class Generation:
                 ``0`` marking padding positions.
             prompt_length: The number of prompt columns (shared by the batch).
             tokenizer: The tokenizer, used to decode tokens and text.
+            attention_layer_indices: The decoder-layer index of each captured
+                attention layer, mapping the compact captured attentions back to
+                their true layer positions.
             logits_capturer: The processor that captured per-step top-k logit
                 data during generation, or ``None`` if logits were not captured.
 
@@ -352,23 +367,26 @@ class Generation:
                     [layer[index, -1].to(torch.float16).cpu() for layer in prefill]
                 )
 
-            # Attentions: the prefill step (step 0) holds each layer's attention
-            # over the whole prompt, ``(batch, heads, prompt_length,
+            # Attentions: the prefill step (step 0) holds each attention layer's
+            # attention over the whole prompt, ``(batch, heads, prompt_length,
             # prompt_length)``. Slicing off the leading pad rows (queries) and
             # columns (keys) from ``prompt_start`` leaves the attention among
-            # the real prompt tokens, stacked over layers into
-            # ``(num_layers, num_heads, prompt_len, prompt_len)``.
+            # the real prompt tokens. Kept as a per-layer list (one
+            # ``(num_heads, prompt_len, prompt_len)`` tensor each) since layers
+            # may differ in head count. Only attention-bearing layers are
+            # captured, in order, so ``attention_layer_indices`` records their
+            # true layer positions.
             attentions = None
+            layer_indices = None
             if result.attentions:
                 prefill_attn = result.attentions[0]
-                attentions = torch.stack(
-                    [
-                        layer[index, :, prompt_start:, prompt_start:]
-                        .to(torch.float16)
-                        .cpu()
-                        for layer in prefill_attn
-                    ]
-                )
+                attentions = [
+                    layer[index, :, prompt_start:, prompt_start:]
+                    .to(torch.float16)
+                    .cpu()
+                    for layer in prefill_attn
+                ]
+                layer_indices = list(attention_layer_indices)
 
             generations.append(
                 cls(
@@ -385,6 +403,7 @@ class Generation:
                     entropy=entropy,
                     first_token_hidden_states=hidden_states,
                     prompt_attentions=attentions,
+                    attention_layer_indices=layer_indices,
                 )
             )
 
@@ -630,6 +649,7 @@ class Output:
                 existing.first_token_hidden_states = fresh.first_token_hidden_states
             elif signal == "attentions":
                 existing.prompt_attentions = fresh.prompt_attentions
+                existing.attention_layer_indices = fresh.attention_layer_indices
 
         if signal == "logits":
             self.has_logits = True
