@@ -75,6 +75,21 @@ _AUDIO_NAME_HINTS: tuple[str, ...] = (
 )
 _LANGUAGE_NAME_HINTS: tuple[str, ...] = ("language", "text", "causallm")
 
+# Attention variants that don't follow the plain "attention"/"attn" naming
+# convention (e.g. ``Qwen3_5GatedDeltaNet``, a gated linear-attention layer),
+# but should still be classified -- and colored -- as attention in the
+# Architecture tab. This extends, rather than modifies, the shared
+# ``_ATTENTION_NAME_HINTS``: that set also drives functionality outside the UI
+# (e.g. :attr:`Model.attention_classes` and :attr:`Model.attention_layer_indices`,
+# which force eager attention and slice out real attention weights), where
+# these variants deliberately do *not* count as attention, since they produce
+# no such weights to capture.
+_LINEAR_ATTENTION_NAME_HINTS: tuple[str, ...] = ("deltanet", "delta_net")
+_UI_ATTENTION_NAME_HINTS: tuple[str, ...] = (
+    *_ATTENTION_NAME_HINTS,
+    *_LINEAR_ATTENTION_NAME_HINTS,
+)
+
 # Ordered table classifying a module by its role. Each entry pairs a category
 # identifier with the name hints that select it, the Material Icons name shown
 # on its tree node, and the ``_MATERIAL_COLORS`` key used to color-code that
@@ -88,7 +103,7 @@ _MODULE_ROLES: tuple[tuple[str, tuple[str, ...], str, str], ...] = (
     # that ``LayerNorm`` remains a normalization module.
     ("norm", _NORM_NAME_HINTS, "straighten", "green"),
     ("layer", _LAYER_NAME_HINTS, "layers", "deep_purple"),
-    ("attention", _ATTENTION_NAME_HINTS, "hub", "red"),
+    ("attention", _UI_ATTENTION_NAME_HINTS, "hub", "red"),
     ("mlp", _MLP_NAME_HINTS, "account_tree", "orange"),
     ("embedding", _EMBEDDING_NAME_HINTS, "grid_on", "pink"),
     ("linear", _LINEAR_NAME_HINTS, "functions", "cyan"),
