@@ -5,10 +5,18 @@ from __future__ import annotations
 
 import asyncio
 import gc
+import json
 from collections.abc import Callable
+from typing import TYPE_CHECKING, Any
 
 import torch
 from transformers.tokenization_utils_base import PreTrainedTokenizerBase
+
+if TYPE_CHECKING:
+    # Imported for annotations only; the UI modules that call these helpers
+    # import Panel themselves.
+    import panel as pn
+    from panel.reactive import Reactive
 
 # A selection of Material design primary (500) colors, used throughout the UI to
 # give distinct elements their own recognizable hue (e.g. each headline
@@ -83,10 +91,10 @@ def _defer(callback: Callable[[], None]) -> None:
     A viewer's UI is built by a callback deferred through this helper rather
     than eagerly in ``__init__``. That lets the viewer's empty ``loading``
     container render *first* -- so the browser shows a blocking spinner -- and
-    the (slower) UI be built and mounted only afterwards. This is required, not
-    cosmetic: without it the browser receives a fully built tree straight away
-    and mounts it incrementally with no spinner, during which the frontend is
-    not yet wired up and controls such as the tab menu do not work.
+    the (slower) UI be built and mounted only afterwards. Without it the
+    browser receives a fully built tree straight away and mounts it
+    incrementally with no spinner, leaving the user watching a half-assembled
+    view with no indication that anything is still loading.
 
     The callback is scheduled on the running :mod:`asyncio` event loop (in a
     notebook, the kernel's loop) via :meth:`loop.call_soon`. It is scheduled as
@@ -106,6 +114,80 @@ def _defer(callback: Callable[[], None]) -> None:
         return
 
     loop.call_soon(callback)
+
+
+def _link_switch_visibility(
+    widget: Reactive,
+    parameter: str,
+    containers: dict[Any, pn.Column],
+) -> None:
+    """Make a widget show one of several containers, entirely in the browser.
+
+    Attaches a JS callback to the widget that, whenever the named parameter
+    changes, sets each container's ``visible`` flag to whether its key is the
+    new value -- so the displayed container switches *client-side*, in the
+    same browser frame as the interaction. Used for the model/output selects
+    (``value`` holding an option label) and the viewer tab menus (``active``
+    holding a tab index).
+
+    The browser must be the *only* writer of these visibilities:
+
+    * It cannot be the kernel (via a Python watcher on the driving
+      parameter): in a notebook, widget events reach the kernel over a
+      Jupyter comm that gates its sends behind an acknowledgment handshake
+      and offers no delivery guarantee, so an event can be delayed
+      indefinitely (buffered while the kernel is busy and the acknowledgment
+      outstanding) or lost outright (sent while the comm is still being
+      established). A switch that round-trips through the kernel therefore
+      sometimes lands late or never, leaving the widget showing one choice
+      and the view another, with no error anywhere.
+    * Nor may the kernel write the visibilities *in addition* to this
+      callback: a Python watcher mirroring the switch necessarily processes
+      events from that same delayed queue, so under lag its (Python-
+      originated, hence pushed) writes echo stale state back to the browser,
+      briefly yanking the view to a previously selected choice.
+
+    No mirror is needed anyway: the callback's writes are ordinary syncable
+    property changes, which BokehJS reports back to the kernel like any
+    widget value, where they are applied to the kernel-side models as
+    frontend-originated changes (and, by Panel's design, never pushed back).
+    The kernel-side state thus tracks the browser on its own.
+
+    All containers must be pre-built and pre-mounted: visibility can only be
+    toggled on something that is already in the browser's tree, which is why
+    the viewers using this build and mount every switchable view up front.
+    (Keeping every view in the tree and toggling visibility is also what makes
+    switching *cheap*: layouts that instead mount only the active view --
+    e.g. ``panel_material_ui.Tabs``, whose React component renders only
+    ``objects[active]`` -- re-attach the view's whole widget tree on every
+    switch, which for heavy views takes seconds each time.)
+
+    Args:
+        widget: The widget whose parameter drives the switch.
+        parameter: The name of the driving parameter (e.g. ``"value"`` or
+            ``"active"``). Its possible values must be the keys of
+            ``containers``, and it must be a JSON-representable type (string,
+            int, ...) so the comparison below is faithful.
+        containers: A mapping from each parameter value to the container it
+            shows. On every change each container's visibility is set: the one
+            whose key matches the new value becomes visible, all others
+            invisible.
+    """
+    args = {
+        f"container{index}": container
+        for index, container in enumerate(containers.values())
+    }
+    # The keys are baked into the code as JSON (strings or ints, so this is
+    # faithful), and the containers are passed as args, which Panel resolves
+    # to the corresponding front-end models.
+    code = f"""
+    const keys = {json.dumps(list(containers))};
+    const containers = [{", ".join(args)}];
+    for (let i = 0; i < keys.length; i++) {{
+        containers[i].visible = (source[{json.dumps(parameter)}] === keys[i]);
+    }}
+    """
+    widget.jscallback(args=args, **{parameter: code})
 
 
 def _is_oom_error(error: BaseException) -> bool:

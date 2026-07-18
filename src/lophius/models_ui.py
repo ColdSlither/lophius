@@ -34,6 +34,7 @@ from .shared import (
     _TOKEN_COLUMN_STYLESHEET,
     _VIEWER_HEIGHT,
     _defer,
+    _link_switch_visibility,
     _token_text,
 )
 
@@ -534,8 +535,9 @@ class ModelViewer(Viewer):
         self.model = model
         super().__init__(**params)
 
-        # The menu and tabs are created by ``_ensure_built``; ``_built`` guards
-        # it so the (idempotent) build runs at most once.
+        # The tab menu and the per-tab wrapper columns are created by
+        # ``_ensure_built``; ``_built`` guards it so the (idempotent) build
+        # runs at most once.
         self._menu: pmui.TabMenu | None = None
         self._tabs: list[pn.Column] = []
         self._built = False
@@ -544,9 +546,9 @@ class ModelViewer(Viewer):
         # flag is toggled to block interaction (with a spinner overlay) while
         # the UI is being built or the model is reloaded, either of which can
         # take long enough to otherwise let the user act on a half-rendered or
-        # stale state -- e.g. clicking the tab menu before it is wired up. Its
-        # height is pinned (see ``_VIEWER_HEIGHT``) so it doesn't collapse and
-        # re-expand while switching tabs, which caused a visible height "flash".
+        # stale state. Its height is pinned (see ``_VIEWER_HEIGHT``) so it
+        # doesn't collapse and re-expand while switching tabs, which caused a
+        # visible height "flash".
         self._container = pn.Column(
             height=_VIEWER_HEIGHT,
             scroll=True,
@@ -558,8 +560,8 @@ class ModelViewer(Viewer):
             # initial render (see ``_defer``), so the empty, blocked spinner
             # renders first and the finished UI appears only once built.
             # Building eagerly here would hand the browser a fully built tree
-            # with no spinner, and controls such as the tab menu would not work
-            # while it mounts.
+            # with no spinner, leaving the user watching it mount piecemeal
+            # with no indication that loading is still in progress.
             self._container.loading = True
             _defer(self._build_and_reveal)
 
@@ -602,6 +604,14 @@ class ModelViewer(Viewer):
             )
         ]
 
+        # A ``TabMenu`` (a pure navigation widget) above the wrapper columns,
+        # rather than a ``Tabs`` layout holding them: ``Tabs`` renders *only*
+        # the active child into the DOM (its React component mounts
+        # ``objects[active]`` alone), so every switch re-attaches the incoming
+        # tab's whole widget tree from scratch -- taking seconds for heavy
+        # tabs like Vocabulary, on every visit. With the menu, all tab
+        # contents stay mounted side by side and switching only flips their
+        # ``visible`` flags.
         self._menu = pmui.TabMenu(
             items=[
                 {"label": "Model", "icon": "psychology"},
@@ -617,32 +627,28 @@ class ModelViewer(Viewer):
         )
 
         # Every tab's content is mounted at once; only the active tab is left
-        # visible. Rebuilding the content on each switch would re-render and
-        # re-lay-out the whole tab, causing a visible half-second expand;
-        # toggling visibility keeps switching instant, as ``pn.Tabs`` does.
+        # visible.
         active = self._menu.active or 0
         for index, tab in enumerate(self._tabs):
             tab.visible = index == active
 
-        # Toggle tab visibility from a watcher on the menu's active index.
-        self._menu.param.watch(self._on_tab_change, "active")
+        # The switch happens *client-side*: a JS callback on the menu's
+        # active index flips the wrappers' visibility directly in the
+        # browser, so the view changes in the same frame as the click --
+        # regardless of whether (or when) the click reaches the kernel over
+        # the notebook's unreliable comm channel. The browser is the *sole*
+        # writer of this state: any kernel-side write would race the browser
+        # and echo stale state (see ``_link_switch_visibility``). In
+        # particular, there is deliberately *no* Python watcher mirroring the
+        # switch.
+        _link_switch_visibility(
+            self._menu,
+            "active",
+            {index: tab for index, tab in enumerate(self._tabs)},
+        )
 
         # Mount the fully built UI. The caller owns the loading spinner.
         self._container.objects = [self._menu, *self._tabs]
-
-    def _on_tab_change(self, event: Any) -> None:
-        """Show the newly selected tab by toggling tab visibility.
-
-        All tabs are pre-built and pre-mounted, so switching is a trivial,
-        synchronous visibility toggle: it does no heavy work and therefore
-        needs neither an ``async`` yield nor a loading overlay.
-
-        Args:
-            event: The parameter-change event carrying the new active index.
-        """
-        active = event.new or 0
-        for index, tab in enumerate(self._tabs):
-            tab.visible = index == active
 
     def _rebuild_dynamic_tabs(self) -> None:
         """Rebuild the tabs whose content reflects the (reloaded) model.
@@ -1491,12 +1497,12 @@ class ModelsViewer(Viewer):
 
         # A stable wrapper column that mounts every ``ModelViewer`` at once
         # (see ``_build_all``); only the selected one is left visible.
-        # Switching the select just toggles which is visible (see
-        # ``_on_select_change``). ``min_height`` matches the inner
-        # ``ModelViewer`` container's pinned height so the wrapper reserves the
-        # viewer's space while it is still empty during the initial build,
-        # rather than collapsing to nothing and making the loading spinner
-        # cover only the select.
+        # Switching the select just toggles which is visible (client-side, see
+        # ``_build_all``). ``min_height`` matches the inner ``ModelViewer``
+        # container's pinned height so the wrapper reserves the viewer's space
+        # while it is still empty during the initial build, rather than
+        # collapsing to nothing and making the loading spinner cover only the
+        # select.
         self._viewer_container = pn.Column(
             min_height=_VIEWER_HEIGHT,
             sizing_mode="stretch_width",
@@ -1509,13 +1515,20 @@ class ModelsViewer(Viewer):
             margin=(5, 10),
             sizing_mode="stretch_width",
         )
-        self._select.param.watch(self._on_select_change, "value")
+        # The switch happens client-side: a JS callback on the select
+        # (attached in ``_build_all``) toggles the pre-built viewers'
+        # visibility directly in the browser, so the displayed model changes
+        # in the same frame as the selection -- regardless of whether (or
+        # when) the change event reaches the kernel over the notebook's
+        # unreliable comm channel. The browser is the *sole* writer of these
+        # visibilities; there is deliberately no Python watcher mirroring the
+        # switch (see ``_link_switch_visibility``).
 
         # The overall container (select + viewer) returned by ``__panel__``. Its
         # ``loading`` flag shows a spinner over the whole viewer (the select
         # included) during the one-time initial build in ``_build_all``. Once
-        # built, switching models is an instant visibility toggle that needs no
-        # spinner (see ``_on_select_change``).
+        # built, switching models is an instant, client-side visibility toggle
+        # that needs no spinner.
         self._container = pn.Column(
             self._select,
             self._viewer_container,
@@ -1523,12 +1536,10 @@ class ModelsViewer(Viewer):
         )
 
         # Build and mount every inner viewer up front, deferred behind the
-        # spinner, so that switching later is a trivial, instant visibility
-        # toggle. Both the building and the mounting are heavy, and doing
-        # either from the select's change callback stalls the kernel's comm
-        # channel enough to make subsequent switches (and tab switches)
-        # unreliable; doing it all once, at init, keeps every later switch a
-        # pure visibility toggle that does no heavy work.
+        # spinner. Pre-building is what makes the client-side switching
+        # possible at all: visibility can only be toggled on views that are
+        # already mounted in the browser. It also keeps every later switch
+        # free of heavy work.
         self._container.loading = True
         _defer(self._build_all)
 
@@ -1537,31 +1548,31 @@ class ModelsViewer(Viewer):
 
         Deferred behind the loading spinner by ``__init__``. Every viewer is
         built *and mounted* here at once; only the selected one is left
-        visible. Switching then merely toggles visibility (see
-        ``_on_select_change``), doing no build or mount/unmount work.
+        visible. Switching then merely toggles visibility -- client-side via
+        the select's JS callback -- doing no build or mount/unmount work.
         """
         try:
             selected = self._select.value
             for label, viewer in self._viewers.items():
                 viewer._ensure_built()
                 viewer._container.visible = label == selected
-            # Mount all viewers at once; only the selected one is visible.
+            # The client-side switch (see ``__init__``). Registered here, just
+            # before the mount below, and not earlier: Panel resolves the
+            # callback's container references to their front-end models when
+            # it processes the (re-)rendered tree, and skips a callback it has
+            # already attached -- so registering before the containers exist
+            # in that tree would permanently bake in unresolved references.
+            # The mount right after this triggers the processing pass that
+            # attaches the callback with every container resolvable.
+            _link_switch_visibility(
+                self._select,
+                "value",
+                {label: viewer._container for label, viewer in self._viewers.items()},
+            )
+            # Mount all viewers at once; only the selected one is shown.
             self._viewer_container.objects = list(self._viewers.values())
         finally:
             self._container.loading = False
-
-    def _on_select_change(self, event: Any) -> None:
-        """Display the model selected in the model selector.
-
-        A trivial, synchronous visibility toggle over the pre-built,
-        pre-mounted viewers (see ``_build_all``): it does no heavy work, so no
-        spinner is needed and there is nothing slow to wait for.
-
-        Args:
-            event: The parameter-change event carrying the newly selected label.
-        """
-        for label, viewer in self._viewers.items():
-            viewer._container.visible = label == event.new
 
     def __panel__(self) -> pn.viewable.Viewable:
         """Return the Panel object used to render this viewer.
