@@ -153,6 +153,113 @@ def _module_role_category(cls: type) -> str:
     return _DEFAULT_ROLE_CATEGORY
 
 
+# A module's structural signature: its class name, its one-line ``extra_repr``
+# description, and a tuple of its named children's own signatures (in
+# iteration order). Recursive, since a child's signature has this same shape.
+_ModuleSignature = tuple[str, str, tuple[tuple[str, "_ModuleSignature"], ...]]
+
+
+def _module_signature(module: Module) -> _ModuleSignature:
+    """Compute a structural signature used to detect interchangeable subtrees.
+
+    Two modules share a signature exactly when they are structurally
+    identical: the same class, the same one-line ``extra_repr`` description,
+    and the same child names each recursively holding an identical signature.
+    Parameter and buffer *values* are deliberately not considered (only
+    structure), and a child's position among its siblings is irrelevant --
+    only its name and subtree matter -- so the signature can be compared
+    between children at different positions (e.g. two entries of a
+    ``ModuleList``).
+
+    Args:
+        module: The module to compute a signature for.
+
+    Returns:
+        A hashable, equality-comparable value that is equal for two modules
+        exactly when they are structurally identical.
+    """
+    extra = ""
+    with suppress(Exception):
+        extra = module.extra_repr()
+    children = tuple(
+        (child_name, _module_signature(child))
+        for child_name, child in module.named_children()
+    )
+    return (type(module).__name__, extra, children)
+
+
+def _is_ordered_list(children: list[tuple[str, Module]]) -> bool:
+    """Determine whether a module's children form a positionally named list.
+
+    A container such as :class:`~torch.nn.ModuleList` or
+    :class:`~torch.nn.Sequential` names its children by their consecutive
+    position (``"0"``, ``"1"``, ``"2"``, ...). Detecting this from the names
+    themselves (rather than checking the parent's class) means the same
+    aggregation applies uniformly to any module with this naming convention,
+    including custom container types.
+
+    Args:
+        children: The module's named children, in iteration order.
+
+    Returns:
+        ``True`` if the children are named exactly ``"0"`` through
+        ``str(len(children) - 1)``, in that order.
+    """
+    return [name for name, _child in children] == [
+        str(index) for index in range(len(children))
+    ]
+
+
+def _aggregate_children(
+    children: list[tuple[str, Module]],
+) -> list[tuple[str, Module]]:
+    """Collapse runs of structurally identical, positionally named children.
+
+    When ``children`` form an ordered list (see :func:`_is_ordered_list`),
+    consecutive children with an identical structural signature (see
+    :func:`_module_signature`) are collapsed into a single entry, so that e.g.
+    a hundred identical decoder layers render as one aggregated item rather
+    than a hundred separate ones. The displayed name of an aggregated run is
+    the index range it spans (e.g. ``"0-2"``); a run of one keeps its bare
+    index. Children that are not an ordered list (e.g. the fixed, differently
+    named submodules of a decoder layer) are returned unchanged, since their
+    position carries no ordering to aggregate over.
+
+    Only one representative child (the first of each run) is kept, since the
+    aggregated entries are structurally identical and would otherwise render
+    the same subtree redundantly.
+
+    Args:
+        children: The module's named children, in iteration order.
+
+    Returns:
+        A list of ``(display_name, representative_child)`` pairs, one per
+        aggregated run (or per child, if no aggregation applies).
+    """
+    if not _is_ordered_list(children):
+        return children
+
+    signatures = [_module_signature(child) for _name, child in children]
+
+    groups: list[tuple[str, Module]] = []
+    index = 0
+    total = len(children)
+    while index < total:
+        end = index + 1
+        while end < total and signatures[end] == signatures[index]:
+            end += 1
+        start_name, start_child = children[index]
+        if end - index > 1:
+            end_name, _end_child = children[end - 1]
+            display_name = f"{start_name}-{end_name}"
+        else:
+            display_name = start_name
+        groups.append((display_name, start_child))
+        index = end
+
+    return groups
+
+
 def _github_ref(version: str) -> tuple[str, bool]:
     """Derive the git ref to pin source links to from a package version.
 
@@ -1334,6 +1441,14 @@ class ModelViewer(Viewer):
     ) -> dict[str, Any]:
         """Recursively build a :class:`panel_material_ui.Tree` item for a module.
 
+        Consecutive children that form an ordered list (e.g. the entries of a
+        :class:`~torch.nn.ModuleList`) and are structurally identical -- same
+        class, same ``extra_repr``, and recursively identical subtrees -- are
+        aggregated into a single child item labeled with the index range they
+        span (e.g. ``"0-23"``), rather than rendered once per index. This keeps
+        long, homogeneous stacks (decoder layers, vision blocks, ...) readable;
+        see :func:`_aggregate_children`.
+
         Args:
             module: The module to render.
             name: The name under which the module appears in its parent, or
@@ -1343,9 +1458,11 @@ class ModelViewer(Viewer):
 
         Returns:
             A tree-item dictionary with a stable ``id`` (the module's qualified
-            path), a ``label`` (the module's name and class), optional
-            ``secondary`` text (its one-line ``extra_repr``), a ``source`` button
-            linking to GitHub, and nested ``items`` for its child modules.
+            path), a ``label`` (the module's name and class, or an aggregated
+            index range and class when several identical children were
+            collapsed), optional ``secondary`` text (its one-line
+            ``extra_repr``), a ``source`` button linking to GitHub, and nested
+            ``items`` for its child modules.
         """
         module_class = type(module)
         class_name = module_class.__name__
@@ -1398,7 +1515,7 @@ class ModelViewer(Viewer):
                     child_name,
                     f"{qualified_name}.{child_name}" if qualified_name else child_name,
                 )
-                for child_name, child in children
+                for child_name, child in _aggregate_children(children)
             ]
             # Mark parent nodes as open so the whole tree is expanded initially.
             # ``Tree`` derives its expanded paths from each item's ``open`` flag,
