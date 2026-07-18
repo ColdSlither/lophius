@@ -473,6 +473,10 @@ class ModelChatViewer(_BaseChatViewer):
         }
         self._chat_interface.param.watch(self._tag_reply_messages, "objects")
 
+    def __repr__(self) -> str:
+        """Return a concise representation showing the wrapped model."""
+        return f"{type(self).__name__}({self.model!r})"
+
     def _tag_reply_messages(self, *events: Any) -> None:
         """Tag the model's reply messages so their label is colored.
 
@@ -582,6 +586,10 @@ class ModelsChatViewer(_BaseChatViewer):
         # are added (a new round hides the previous round's buttons) or removed
         # (undoing a round restores the previous round's buttons).
         self._chat_interface.param.watch(self._update_button_visibility, "objects")
+
+    def __repr__(self) -> str:
+        """Return a concise representation showing the wrapped models."""
+        return f"{type(self).__name__}({self.models!r})"
 
     def _config_prefix(self) -> list[Any]:
         """Create the model selector and place it atop the config column.

@@ -258,6 +258,10 @@ class Model:
         self.tokenizer = tokenizer
         self._configure_tokenizer()
 
+    def __repr__(self) -> str:
+        """Return a concise representation identifying the wrapped model."""
+        return f"{type(self).__name__}({self.source!r})"
+
     def _model_load_kwargs(self) -> dict[str, Any]:
         """Build the keyword arguments for loading the model.
 
@@ -1695,6 +1699,10 @@ class Models:
     def __len__(self) -> int:
         """Return the number of wrapped models."""
         return len(self.models)
+
+    def __repr__(self) -> str:
+        """Return a concise representation listing the wrapped models."""
+        return f"{type(self).__name__}({self.models!r})"
 
     @overload
     def __getitem__(self, index: int) -> Model: ...

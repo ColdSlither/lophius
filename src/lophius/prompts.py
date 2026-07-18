@@ -262,6 +262,15 @@ class Prompts:
         """Return the total number of prompts, regardless of their active flag."""
         return len(self._prompts)
 
+    def __repr__(self) -> str:
+        """Return a concise representation showing the source and prompt count."""
+        origin = self.source if self.source is not None else "list"
+        return (
+            f"{type(self).__name__}({origin!r}, "
+            f"num_prompts={self.num_prompts}, "
+            f"num_active_prompts={self.num_active_prompts})"
+        )
+
     @overload
     def __getitem__(self, index: int) -> str: ...
 

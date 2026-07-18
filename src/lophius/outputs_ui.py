@@ -356,6 +356,10 @@ class OutputViewer(Viewer):
             self._container.loading = True
             _defer(self._build_and_reveal)
 
+    def __repr__(self) -> str:
+        """Return a concise representation showing the wrapped output."""
+        return f"{type(self).__name__}({self.output!r})"
+
     def _build_and_reveal(self) -> None:
         """Build the UI (if needed) and clear the loading spinner.
 
@@ -1661,6 +1665,10 @@ class OutputsViewer(Viewer):
         # free of heavy work.
         self._container.loading = True
         _defer(self._build_all)
+
+    def __repr__(self) -> str:
+        """Return a concise representation showing the wrapped outputs."""
+        return f"{type(self).__name__}({self.outputs!r})"
 
     def _build_all(self) -> None:
         """Build and mount every inner viewer; show the initially selected one.

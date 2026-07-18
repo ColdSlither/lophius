@@ -59,6 +59,10 @@ class PromptsViewer(Viewer):
 
         _defer(self._build_content)
 
+    def __repr__(self) -> str:
+        """Return a concise representation showing the wrapped prompts."""
+        return f"{type(self).__name__}({self.prompts!r})"
+
     def _build_content(self) -> None:
         """Build the prompts table (and optional heading) and mount it.
 

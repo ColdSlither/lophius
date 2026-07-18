@@ -64,6 +64,10 @@ class _TopLogitsCapturer(LogitsProcessor):
         self.top_probs: list[torch.Tensor] = []
         self.entropy: list[torch.Tensor] = []
 
+    def __repr__(self) -> str:
+        """Return a concise representation showing the capture width and progress."""
+        return f"{type(self).__name__}(k={self.k}, num_steps={len(self.top_token_ids)})"
+
     def __call__(
         self, input_ids: torch.LongTensor, scores: torch.FloatTensor
     ) -> torch.FloatTensor:
@@ -221,6 +225,14 @@ class Generation:
         self.first_token_hidden_states = first_token_hidden_states
         self.prompt_attentions = prompt_attentions
         self.attention_layer_indices = attention_layer_indices
+
+    def __repr__(self) -> str:
+        """Return a concise representation showing the group and text lengths."""
+        return (
+            f"{type(self).__name__}(group={self.group!r}, "
+            f"num_prompt_tokens={self.num_prompt_tokens}, "
+            f"num_generated_tokens={self.num_generated_tokens})"
+        )
 
     @property
     def num_prompt_tokens(self) -> int:
@@ -563,6 +575,16 @@ class Output:
         """Return the number of generations (one per prompt)."""
         return len(self.generations)
 
+    def __repr__(self) -> str:
+        """Return a concise representation showing the model and captured signals."""
+        return (
+            f"{type(self).__name__}(model={self.model!r}, "
+            f"num_generations={len(self.generations)}, "
+            f"has_logits={self.has_logits}, "
+            f"has_hidden_states={self.has_hidden_states}, "
+            f"has_attentions={self.has_attentions})"
+        )
+
     def __getitem__(self, index: int) -> Generation:
         """Return the generation at ``index``."""
         return self.generations[index]
@@ -717,6 +739,10 @@ class Outputs:
     def __len__(self) -> int:
         """Return the number of wrapped outputs."""
         return len(self.outputs)
+
+    def __repr__(self) -> str:
+        """Return a concise representation listing the wrapped outputs."""
+        return f"{type(self).__name__}({self.outputs!r})"
 
     @overload
     def __getitem__(self, index: int) -> Output: ...
