@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import asyncio
 import html
+import textwrap
 from collections import Counter
 from typing import Any, Callable, cast
 
@@ -38,9 +39,9 @@ from .shared import (
 # the re-run that captures it (see :meth:`Output._capture_signal`).
 _TABS: tuple[tuple[str, str, str | None], ...] = (
     ("Responses", "chat", None),
-    ("Logits", "insights", "logits"),
-    ("Attentions", "hub", "attentions"),
-    ("Hidden States", "layers", "hidden_states"),
+    ("Logits", "equalizer", "logits"),
+    ("Attentions", "pivot_table_chart", "attentions"),
+    ("Hidden States", "scatter_plot", "hidden_states"),
 )
 
 # Human-readable names for the capturable signals, used in the placeholder
@@ -66,6 +67,58 @@ _GROUP_COLOR_KEYS: tuple[str, ...] = (
     "cyan",
     "amber",
 )
+
+# The character width at which the Hidden States plot's hover text (the full
+# prompt) is wrapped onto multiple lines. Plotly has no dedicated "wrap at
+# this pixel width" hover option, so wrapping is done manually by inserting
+# line breaks; a long, unwrapped prompt would otherwise render as a single
+# very wide tooltip line.
+_HOVER_TEXT_WRAP_WIDTH = 60
+
+
+def _wrap_hover_text(text: str) -> str:
+    """Wrap a prompt for display as Plotly hover text.
+
+    Plotly's hover text is not plain text: it recognizes a small whitelist of
+    pseudo-HTML tags (``<br>``, ``<b>``, ``<a href="...">``, ...), which is why
+    line breaks must be inserted as literal ``<br>`` markup rather than plain
+    ``\n`` (which has no effect on Plotly's underlying SVG/canvas text).
+
+    The text is escaped before any markup is inserted, so a ``<``, ``>``, or
+    ``&`` occurring naturally in the prompt -- which could otherwise
+    coincidentally match one of those recognized tags and be misrendered --
+    becomes a harmless entity, while the ``<br>`` breaks inserted below stay
+    real markup. Quotes are deliberately left unescaped (``quote=False``):
+    they only need escaping when embedding text inside an HTML *attribute*
+    value, which this is not, and escaping them anyway would show a literal
+    prompt quote as ``&quot;``/``&#x27;`` rather than the character itself.
+
+    The prompt's own line breaks are kept visually distinct from the breaks
+    this function inserts purely to keep lines from growing too wide: each
+    original line is wrapped independently to :data:`_HOVER_TEXT_WRAP_WIDTH`
+    characters, with the wrapped pieces of *one* original line joined by a
+    single ``<br>`` (a tight, continuing line) while separate original lines
+    are joined by a blank line (``<br><br>``, a paragraph break) -- so a
+    reader can tell an intentional break in the prompt apart from one that is
+    merely an artifact of the fixed wrap width.
+
+    Args:
+        text: The prompt text to wrap, exactly as generated for (i.e. before
+            any templating).
+
+    Returns:
+        The prompt as escaped, wrapped pseudo-HTML suitable for Plotly hover
+        text.
+    """
+    paragraphs = [
+        "<br>".join(
+            textwrap.fill(
+                html.escape(line, quote=False), width=_HOVER_TEXT_WRAP_WIDTH
+            ).split("\n")
+        )
+        for line in text.splitlines()
+    ]
+    return "<br><br>".join(paragraphs)
 
 
 def _pca_params(num_prompts: int) -> dict[str, Any] | None:
@@ -180,6 +233,50 @@ _TOKEN_STRIP_SELECTED_OUTLINE = "3px solid rgba(0, 0, 0, 0.7)"
 _ATTENTION_KEY_COLOR = "#b71c1c"
 _ATTENTION_QUERY_COLOR = "#1b5e20"
 
+# The highlight drawn around a hovered attention-matrix cell and its
+# corresponding row/column headers, as an inset box-shadow (painted inside
+# the element's own box) rather than an outline (painted outside it, and so
+# liable to be overlapped by adjacent, edge-to-edge Tabulator cells).
+_ATTENTION_CELL_HOVER_SHADOW = "inset 0 0 0 2px rgba(0, 0, 0, 0.7)"
+_ATTENTION_ROW_HEADER_HOVER_SHADOW = (
+    f"inset 0 2px 0 0 {_ATTENTION_QUERY_COLOR}, "
+    f"inset 0 -2px 0 0 {_ATTENTION_QUERY_COLOR}"
+)
+_ATTENTION_COL_HEADER_HOVER_SHADOW = (
+    f"inset 2px 0 0 0 {_ATTENTION_KEY_COLOR}, inset -2px 0 0 0 {_ATTENTION_KEY_COLOR}"
+)
+
+# Tabulator ``cellMouseEnter``/``cellMouseLeave`` callbacks for the attention
+# matrix: highlight the hovered cell together with its row header (the query
+# token, in the frozen ``index`` column) and column header (the key token),
+# so the pair of tokens a weight relates is easy to read off.
+_ATTENTION_CELL_MOUSE_ENTER = f"""
+function(e, cell) {{
+    cell.getElement().style.boxShadow = "{_ATTENTION_CELL_HOVER_SHADOW}";
+    var rowCells = cell.getRow().getCells();
+    for (var i = 0; i < rowCells.length; i++) {{
+        if (rowCells[i].getColumn().getField() === "index") {{
+            rowCells[i].getElement().style.boxShadow =
+                "{_ATTENTION_ROW_HEADER_HOVER_SHADOW}";
+        }}
+    }}
+    cell.getColumn().getElement().style.boxShadow =
+        "{_ATTENTION_COL_HEADER_HOVER_SHADOW}";
+}}
+"""
+_ATTENTION_CELL_MOUSE_LEAVE = """
+function(e, cell) {
+    cell.getElement().style.boxShadow = "";
+    var rowCells = cell.getRow().getCells();
+    for (var i = 0; i < rowCells.length; i++) {
+        if (rowCells[i].getColumn().getField() === "index") {
+            rowCells[i].getElement().style.boxShadow = "";
+        }
+    }
+    cell.getColumn().getElement().style.boxShadow = "";
+}
+"""
+
 # Styles the attention matrix: a small monospace font, with character-level
 # wrapping of the (possibly long) token labels, so the fixed-width cells stay a
 # compact, readable grid.
@@ -205,6 +302,21 @@ _ATTENTION_MATRIX_STYLESHEET = """
 .tabulator-cell[tabulator-field="index"] {
     color: %(query)s;
     font-weight: bold;
+}
+/* Remove the row separator. */
+.tabulator-row {
+    border-bottom: none !important;
+}
+/* Disable Tabulator's built-in hover feedback (a row background tint),
+   so the only hover feedback shown is the custom cell/header box-shadow
+   highlight applied by ``_ATTENTION_CELL_MOUSE_ENTER``. */
+@media (hover: hover) and (pointer: fine) {
+    .pnx-tabulator.tabulator
+        .tabulator-tableholder
+        .tabulator-table
+        .tabulator-row.tabulator-selectable:hover {
+        background-color: inherit !important;
+    }
 }
 """ % {"key": _ATTENTION_KEY_COLOR, "query": _ATTENTION_QUERY_COLOR}
 
@@ -521,14 +633,23 @@ class OutputViewer(Viewer):
             "response": {"type": "input", "func": "like"},
         }
 
+        # The ``prompt`` column takes a third of the table width; ``response``
+        # is left unsized so that, under the ``fit_columns`` layout below, it
+        # absorbs the remaining two thirds.
+        widths: dict[str, Any] = {"prompt": "33%"}
+
         table = pn.widgets.Tabulator(
             dataframe,
             titles=titles,
             formatters=formatters,
-            # Stretch the two columns to share the table width evenly.
+            widths=widths,
+            # Stretch the two columns to fill the table width, honoring the
+            # explicit ``prompt`` width above.
             layout="fit_columns",
             # The responses are presented for inspection only.
             disabled=True,
+            selectable=False,
+            sortable=False,
             # No pagination: Tabulator's virtual-DOM row renderer keeps even a
             # large response set responsive by rendering only the rows in view,
             # and the whole set scrolls within the fixed height below.
@@ -537,6 +658,9 @@ class OutputViewer(Viewer):
             # The row position already identifies each response, so the index
             # column would only add clutter.
             show_index=False,
+            # No left/right margin, so the table spans the full tab width
+            # rather than leaving Panel's default side gaps.
+            margin=(5, 0),
             sizing_mode="stretch_width",
             height=700,
         )
@@ -619,18 +743,28 @@ class OutputViewer(Viewer):
                 "logit": "right",
                 "probability": "right",
             },
+            # Match each numeric column's header alignment to its cells'.
+            header_align={
+                "logit": "right",
+                "probability": "right",
+            },
             # Fixed widths for the rank, id, and the two numeric columns keep
             # them compact; the token and bar columns absorb the remaining
             # width.
             widths={"rank": 70, "id": 110, "logit": 90, "probability": 110},
             layout="fit_columns",
             disabled=True,
+            selectable=False,
             pagination=None,
             show_index=False,
             # The rows are already ordered by logit; sorting columns would only
             # scramble that meaningful ranking.
             sortable=False,
-            stylesheets=[_TOKEN_COLUMN_STYLESHEET],
+            stylesheets=[
+                _TOKEN_COLUMN_STYLESHEET,
+                # Bold the token strings.
+                '[tabulator-field="token"] { font-weight: bold; }',
+            ],
             sizing_mode="stretch_width",
             height=620,
         )
@@ -1153,10 +1287,13 @@ class OutputViewer(Viewer):
         point_colors = [
             group_color[generation.group] for generation in self.output.generations
         ]
-        # Hover text: the full prompt, so points can be identified. Newlines
-        # become ``<br>`` since Plotly renders hover text as HTML.
+        # Hover text: the full prompt, so points can be identified. Wrapped to
+        # a fixed character width so a long prompt doesn't render as one very
+        # wide tooltip line. See ``_wrap_hover_text`` for how a prompt's own
+        # (intentional) line breaks are kept visually distinct from the breaks
+        # inserted by this wrapping.
         hover_text = [
-            generation.prompt_text.replace("\n", "<br>")
+            _wrap_hover_text(generation.prompt_text)
             for generation in self.output.generations
         ]
 
@@ -1355,7 +1492,10 @@ class OutputViewer(Viewer):
         attention = cast(list, generation.prompt_attentions)[position]
         options: dict[str, int] = {"Mean": -1}
         for head in range(attention.shape[0]):
-            options[f"Head {head}"] = head
+            # Displayed 1-based, matching the layer menu's labels, while the
+            # option's value stays the 0-based index used to slice the
+            # attention tensor.
+            options[f"Head {head + 1}"] = head
         # Reset to ``Mean`` whenever the options change, so a stale head index
         # from a previous layer can't select out of range.
         self._attn_head_select.options = options
@@ -1448,19 +1588,43 @@ class OutputViewer(Viewer):
         # blank causal upper triangle (NaN) renders empty. A bokeh
         # ``NumberFormatter`` (passed as an object, not a Tabulator ``{"type":
         # ...}`` dict) is used because it honors ``nan_format`` -- the Tabulator
-        # ``money`` formatter ignores it and shows ``NaN``.
+        # ``money`` formatter ignores it and shows ``NaN``. Centered to match
+        # the cell centering applied by ``_ATTENTION_MATRIX_STYLESHEET``.
         formatters = {
-            col: NumberFormatter(format="0.000", nan_format="", text_align="right")
+            col: NumberFormatter(format="0.000", nan_format="", text_align="center")
             for col in columns
+        }
+        # Center every data column's content on both axes.
+        configuration = {
+            "columns": [
+                # The row-header (index) column: vertical centering only.
+                {"field": "index", "vertAlign": "middle"},
+                *(
+                    {
+                        "field": col,
+                        "hozAlign": "center",
+                        "vertAlign": "middle",
+                        "headerHozAlign": "center",
+                    }
+                    for col in columns
+                ),
+            ],
+            # Outline the hovered cell and its row/column headers.
+            "columnDefaults": {
+                "cellMouseEnter": pn.io.JSCode(_ATTENTION_CELL_MOUSE_ENTER),
+                "cellMouseLeave": pn.io.JSCode(_ATTENTION_CELL_MOUSE_LEAVE),
+            },
         }
         matrix = pn.widgets.Tabulator(
             styler,
             titles=titles,
             formatters=formatters,
+            configuration=configuration,
             # A uniform fixed column width reads as a clean grid; ``fit_data``
             # sizing looked ragged.
             widths=76,
             disabled=True,
+            selectable=False,
             pagination=None,
             show_index=True,
             # Freeze the query-token index column so it stays visible when

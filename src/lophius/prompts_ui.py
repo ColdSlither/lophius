@@ -190,9 +190,9 @@ class PromptsViewer(Viewer):
             # switched.
             pagination=None,
             header_filters=header_filters,
-            # The row position already identifies each prompt, so the index
-            # column would only add clutter.
             show_index=False,
+            selectable=False,
+            sortable=False,
             sizing_mode="stretch_width",
             height=700,
         )

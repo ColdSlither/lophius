@@ -741,7 +741,7 @@ class ModelViewer(Viewer):
         self._menu = pmui.TabMenu(
             items=[
                 {"label": "Model", "icon": "psychology"},
-                {"label": "Architecture", "icon": "account_tree"},
+                {"label": "Architecture", "icon": "schema"},
                 {"label": "Config", "icon": "tune"},
                 {"label": "Tokenizer", "icon": "abc"},
                 {"label": "Vocabulary", "icon": "menu_book"},
@@ -1377,13 +1377,22 @@ class ModelViewer(Viewer):
             layout="fit_columns",
             # The vocabulary is presented for inspection only.
             disabled=True,
+            selectable=False,
+            sortable=False,
             # No pagination: Tabulator's default virtual-DOM row renderer keeps
             # even a very large vocabulary responsive by rendering only the rows
             # in view, and the whole set scrolls within the fixed height below.
             pagination=None,
             header_filters=header_filters,
             show_index=True,
-            stylesheets=[_TOKEN_COLUMN_STYLESHEET],
+            stylesheets=[
+                _TOKEN_COLUMN_STYLESHEET,
+                # Bold the token strings.
+                '[tabulator-field="token"] { font-weight: bold; }',
+            ],
+            # No left/right margin, so the table spans the full tab width
+            # rather than leaving Panel's default side gaps.
+            margin=(5, 0),
             sizing_mode="stretch_width",
             height=700,
         )

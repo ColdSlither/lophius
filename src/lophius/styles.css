@@ -8,7 +8,7 @@
  * numbers don't jitter as their values change.
  */
 * {
-    font-variant-numeric: tabular-nums;
+    font-variant-numeric: tabular-nums !important;
 }
 
 /*
@@ -52,12 +52,52 @@
  */
 .tabulator-cell {
     white-space: normal !important;
-    word-break: break-word;
+    word-break: break-word !important;
 }
 
 /*
- * Disable the tab navigation animations: the sliding active-tab indicator and
- * the click ripple. Both look sluggish here, so switch tabs instantly instead.
+ * Match the Tabulator row hover color to the Architecture tab's.
+ */
+.pnx-tabulator.tabulator .tabulator-tableholder .tabulator-table .tabulator-row.tabulator-selectable:hover {
+    background-color: rgba(0, 0, 0, 0.04) !important;
+    color: inherit !important;
+}
+
+/*
+ * Disable row striping in tables.
+ */
+.pnx-tabulator.tabulator .tabulator-tableholder .tabulator-table .tabulator-row.tabulator-row-even {
+    background-color: var(--mdc-theme-background) !important;
+    color: var(--mdc-theme-on-background) !important;
+}
+
+/*
+ * Hide the JSONEditor's navigation (breadcrumb) bar.
+ */
+.jsoneditor-navigation-bar {
+    display: none !important;
+}
+
+/*
+ * Make a Select's dropdown match the Select's own width.
+ */
+.select>.MuiPopper-root {
+    width: 100% !important;
+}
+
+/*
+ * Left-align tick/cross header filter checkmarks.
+ */
+.tabulator-header-filter {
+    text-align: left !important;
+}
+
+.tabulator-header-filter input {
+    margin-left: 0 !important;
+}
+
+/*
+ * Disable the tab navigation animations.
  */
 .MuiTabs-indicator {
     transition: none !important;
@@ -65,4 +105,17 @@
 
 .MuiTouchRipple-root {
     display: none !important;
+}
+
+/*
+ * Fix misalignment in alerts caused by absence of title.
+ */
+.MuiAlert-root {
+    align-items: center !important;
+}
+
+.MuiAlert-icon,
+.MuiAlert-message {
+    padding-top: 0 !important;
+    padding-bottom: 0 !important;
 }
