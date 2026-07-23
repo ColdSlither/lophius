@@ -223,9 +223,8 @@ _MIN_PROMPTS = 3
 _ENTROPY_COLOR_CAP = 4.6
 
 # The outline drawn around the currently selected token in the token strip.
-# Solid, slightly transparent black, to stand out against the red entropy
-# backgrounds.
-_TOKEN_STRIP_SELECTED_OUTLINE = "3px solid rgba(0, 0, 0, 0.7)"
+_TOKEN_STRIP_SELECTED_OUTLINE_LIGHT = "3px solid rgba(0, 0, 0, 0.7)"
+_TOKEN_STRIP_SELECTED_OUTLINE_DARK = "3px solid rgba(255, 255, 255, 0.7)"
 
 # Colors distinguishing the attention matrix's two axes: keys (columns) and
 # queries (rows). Dark Material shades (red 900, green 900), chosen to stand
@@ -233,11 +232,28 @@ _TOKEN_STRIP_SELECTED_OUTLINE = "3px solid rgba(0, 0, 0, 0.7)"
 _ATTENTION_KEY_COLOR = "#b71c1c"
 _ATTENTION_QUERY_COLOR = "#1b5e20"
 
+# The base color of the attention-cell background gradient, as an RGB triple
+# parsed from the shared Material blue. Each cell is filled with this color at
+# an opacity that scales with its weight (see ``_refresh_attn_matrix``).
+_ATTENTION_GRADIENT_RGB: tuple[int, int, int] = (
+    int(_MATERIAL_COLORS["blue"][1:3], 16),
+    int(_MATERIAL_COLORS["blue"][3:5], 16),
+    int(_MATERIAL_COLORS["blue"][5:7], 16),
+)
+
+# The opacity of the attention-cell fill at the top of the weight scale.
+_ATTENTION_GRADIENT_MAX_ALPHA = 0.85
+
+# The background of a masked (causal upper-triangle) attention cell -- where a
+# query cannot attend, so there is no score.
+_ATTENTION_MASK_STYLE = "background-color: rgba(128, 128, 128, 0.25);"
+
 # The highlight drawn around a hovered attention-matrix cell and its
 # corresponding row/column headers, as an inset box-shadow (painted inside
 # the element's own box) rather than an outline (painted outside it, and so
 # liable to be overlapped by adjacent, edge-to-edge Tabulator cells).
-_ATTENTION_CELL_HOVER_SHADOW = "inset 0 0 0 2px rgba(0, 0, 0, 0.7)"
+_ATTENTION_CELL_HOVER_SHADOW_LIGHT = "inset 0 0 0 2px rgba(0, 0, 0, 0.7)"
+_ATTENTION_CELL_HOVER_SHADOW_DARK = "inset 0 0 0 2px rgba(255, 255, 255, 0.7)"
 _ATTENTION_ROW_HEADER_HOVER_SHADOW = (
     f"inset 0 2px 0 0 {_ATTENTION_QUERY_COLOR}, "
     f"inset 0 -2px 0 0 {_ATTENTION_QUERY_COLOR}"
@@ -246,34 +262,74 @@ _ATTENTION_COL_HEADER_HOVER_SHADOW = (
     f"inset 2px 0 0 0 {_ATTENTION_KEY_COLOR}, inset -2px 0 0 0 {_ATTENTION_KEY_COLOR}"
 )
 
-# Tabulator ``cellMouseEnter``/``cellMouseLeave`` callbacks for the attention
-# matrix: highlight the hovered cell together with its row header (the query
-# token, in the frozen ``index`` column) and column header (the key token),
-# so the pair of tokens a weight relates is easy to read off.
-_ATTENTION_CELL_MOUSE_ENTER = f"""
+
+def _attention_cell_mouse_enter(cell_shadow: str) -> str:
+    """Build the attention matrix's ``cellMouseEnter`` callback.
+
+    Highlights the hovered cell together with its row header (the query token,
+    in the frozen ``index`` column) and column header (the key token), so the
+    pair of tokens a weight relates is easy to read off. The paired
+    ``cellMouseLeave`` clears the highlights again.
+
+    Args:
+        cell_shadow: The (theme-dependent) box-shadow for the hovered cell.
+
+    Returns:
+        The callback as a JavaScript function source string.
+    """
+    #
+    # Each callback is a fully self-contained function: Panel compiles every
+    # ``JSCode`` placeholder in isolation (``new Function`` with a bare
+    # ``return (<expr>)``), so it can call no shared helper and must inline its
+    # own element-access guard. That guard is essential: during a table rebuild
+    # a ``cellMouse`` callback can fire on a *stale* component from the
+    # torn-down table, whose ``getElement()`` returns undefined; touching
+    # ``.style`` on it throws, and -- because the throw escapes Tabulator's
+    # event dispatch -- wedges the whole matrix's hover handling until the next
+    # rebuild (no enter/leave fire at all, unaffected by moving the pointer).
+    # A local ``setShadow`` no-ops on any component without a live element, so
+    # such a stale event is harmless instead of fatal.
+    return f"""
 function(e, cell) {{
-    cell.getElement().style.boxShadow = "{_ATTENTION_CELL_HOVER_SHADOW}";
+    function setShadow(component, shadow) {{
+        if (!component || typeof component.getElement !== "function") {{ return; }}
+        var el = component.getElement();
+        if (el && el.style) {{ el.style.boxShadow = shadow; }}
+    }}
+    var value = cell.getValue();
+    // Only real weight cells highlight. Skip the row-header (query) column and
+    // the blank causal upper triangle (no attention score, a null/NaN value),
+    // so hovering either highlights nothing.
+    if (cell.getColumn().getField() === "index" || value == null || isNaN(value)) {{
+        return;
+    }}
+    setShadow(cell, "{cell_shadow}");
     var rowCells = cell.getRow().getCells();
     for (var i = 0; i < rowCells.length; i++) {{
         if (rowCells[i].getColumn().getField() === "index") {{
-            rowCells[i].getElement().style.boxShadow =
-                "{_ATTENTION_ROW_HEADER_HOVER_SHADOW}";
+            setShadow(rowCells[i], "{_ATTENTION_ROW_HEADER_HOVER_SHADOW}");
         }}
     }}
-    cell.getColumn().getElement().style.boxShadow =
-        "{_ATTENTION_COL_HEADER_HOVER_SHADOW}";
+    setShadow(cell.getColumn(), "{_ATTENTION_COL_HEADER_HOVER_SHADOW}");
 }}
 """
+
+
 _ATTENTION_CELL_MOUSE_LEAVE = """
 function(e, cell) {
-    cell.getElement().style.boxShadow = "";
+    function setShadow(component, shadow) {
+        if (!component || typeof component.getElement !== "function") { return; }
+        var el = component.getElement();
+        if (el && el.style) { el.style.boxShadow = shadow; }
+    }
+    setShadow(cell, "");
     var rowCells = cell.getRow().getCells();
     for (var i = 0; i < rowCells.length; i++) {
         if (rowCells[i].getColumn().getField() === "index") {
-            rowCells[i].getElement().style.boxShadow = "";
+            setShadow(rowCells[i], "");
         }
     }
-    cell.getColumn().getElement().style.boxShadow = "";
+    setShadow(cell.getColumn(), "");
 }
 """
 
@@ -309,7 +365,7 @@ _ATTENTION_MATRIX_STYLESHEET = """
 }
 /* Disable Tabulator's built-in hover feedback (a row background tint),
    so the only hover feedback shown is the custom cell/header box-shadow
-   highlight applied by ``_ATTENTION_CELL_MOUSE_ENTER``. */
+   highlight applied by ``_attention_cell_mouse_enter``. */
 @media (hover: hover) and (pointer: fine) {
     .pnx-tabulator.tabulator
         .tabulator-tableholder
@@ -354,6 +410,8 @@ class _TokenStrip(ReactiveHTML):
         html: The pre-rendered (empty) token spans (raw HTML).
         tokens: The token strings, one per span, assigned as ``textContent``.
         selected: The index of the currently selected token.
+        outline: The CSS ``outline`` value drawn around the selected token
+            (theme-dependent, so passed in rather than baked into the script).
     """
 
     html = param.String(default="")
@@ -361,6 +419,8 @@ class _TokenStrip(ReactiveHTML):
     tokens = param.List(default=[])
 
     selected = param.Integer(default=0)
+
+    outline = param.String(default="")
 
     _template = (
         '<div id="strip" style="line-height: 2; overflow-wrap: break-word; '
@@ -378,14 +438,14 @@ class _TokenStrip(ReactiveHTML):
         """,
         # Move the selection outline to the selected span, client-side, so a
         # selection change needs no re-render. Runs on every ``selected`` change
-        # and once after render (see ``render``).
+        # and once after render (see ``render``). The outline value is a param
+        # (``data.outline``) rather than baked in, so it can be theme-dependent.
         "selected": """
         for (const el of strip.children) {
           el.style.outline = (parseInt(el.dataset.index) === data.selected)
-            ? "%s" : ""
+            ? data.outline : ""
         }
-        """
-        % _TOKEN_STRIP_SELECTED_OUTLINE,
+        """,
         # Once the (empty) spans are in the DOM, fill each with its token's text
         # via ``textContent`` -- so tag-like tokens (e.g. ``<think>``) show as
         # literal text -- then apply the initial selection outline.
@@ -880,6 +940,11 @@ class OutputViewer(Viewer):
         strip = _TokenStrip(
             html="\u200b".join(spans),
             tokens=tokens,
+            outline=(
+                _TOKEN_STRIP_SELECTED_OUTLINE_DARK
+                if pn.config.theme == "dark"
+                else _TOKEN_STRIP_SELECTED_OUTLINE_LIGHT
+            ),
             sizing_mode="stretch_width",
         )
         strip.param.watch(self._on_logits_token_change, "selected")
@@ -1319,10 +1384,14 @@ class OutputViewer(Viewer):
             )
 
         figure = go.Figure(data=[trace])
+        # A figure carries its own Plotly template, independent of Panel's
+        # ``theme`` (which styles only the Material components).
+        template = "plotly_dark" if pn.config.theme == "dark" else "plotly"
         # Points share one trace and are colored per-marker, so Plotly's own
         # (trace-keyed) legend is disabled; the group legend is rendered
         # separately below the plot.
         figure.update_layout(
+            template=template,
             showlegend=False,
             # ``autoexpand=False`` keeps Plotly from reserving margin space for
             # axis components (e.g. where the tick labels used to be).
@@ -1330,7 +1399,7 @@ class OutputViewer(Viewer):
         )
         # Hide the tick labels and axis titles: the reduced coordinates have no
         # meaningful scale, so the numbers would only be noise. The box and
-        # background are left at Plotly's defaults.
+        # background are left to the (theme-dependent) template selected above.
         bare = {"showticklabels": False, "title": {"text": ""}}
         if n_components == 3:
             figure.update_layout(scene={"xaxis": bare, "yaxis": bare, "zaxis": bare})
@@ -1563,7 +1632,20 @@ class OutputViewer(Viewer):
         # Only the background gradient is taken from the ``Styler``; Panel
         # ignores a styler's ``.format``, so the fixed three-decimal display is
         # done with a Tabulator number formatter (below) instead.
-        styler = frame.style.background_gradient(cmap="Blues", vmin=vmin, vmax=vmax)
+        red, green, blue = _ATTENTION_GRADIENT_RGB
+        span = vmax - vmin
+
+        def _cell_style(value: float) -> str:
+            # Masked causal cells (no score).
+            if pd.isna(value):
+                return _ATTENTION_MASK_STYLE
+            # Normalize the weight to ``0..1`` against the (clipped) scale, then
+            # map to an opacity. The top of the range clips to ``_MAX_ALPHA``.
+            fraction = (float(value) - vmin) / span if span > 0 else 0.0
+            alpha = max(0.0, min(fraction, 1.0)) * _ATTENTION_GRADIENT_MAX_ALPHA
+            return f"background-color: rgba({red}, {green}, {blue}, {alpha:.3f});"
+
+        styler = frame.style.map(_cell_style)
 
         # Column titles show the plain token (the field is the position); the
         # index (corner) header names the two axes with direction arrows --
@@ -1611,7 +1693,13 @@ class OutputViewer(Viewer):
             ],
             # Outline the hovered cell and its row/column headers.
             "columnDefaults": {
-                "cellMouseEnter": pn.io.JSCode(_ATTENTION_CELL_MOUSE_ENTER),
+                "cellMouseEnter": pn.io.JSCode(
+                    _attention_cell_mouse_enter(
+                        _ATTENTION_CELL_HOVER_SHADOW_DARK
+                        if pn.config.theme == "dark"
+                        else _ATTENTION_CELL_HOVER_SHADOW_LIGHT
+                    )
+                ),
                 "cellMouseLeave": pn.io.JSCode(_ATTENTION_CELL_MOUSE_LEAVE),
             },
         }

@@ -1141,6 +1141,19 @@ wheels = [
 ]
 
 [[package]]
+name = "jupyter-dark-detect"
+version = "0.1.0"
+source = { registry = "https://pypi.org/simple" }
+dependencies = [
+    { name = "ipython", version = "8.39.0", source = { registry = "https://pypi.org/simple" }, marker = "python_full_version < '3.11'" },
+    { name = "ipython", version = "9.15.0", source = { registry = "https://pypi.org/simple" }, marker = "python_full_version >= '3.11'" },
+]
+sdist = { url = "https://files.pythonhosted.org/packages/72/5b/4e3fc83ffd16d502bf34a143f1c6453da0ffacf7d461e825c5926bbcaa09/jupyter_dark_detect-0.1.0.tar.gz", hash = "sha256:b0358da684f1e36d0a869e839fa55dc1d9183cfc3ff228fe416d5132a7f36bcc", size = 7167, upload-time = "2025-07-27T16:20:13.076Z" }
+wheels = [
+    { url = "https://files.pythonhosted.org/packages/76/c0/8cc378aad5ccfcc37adeda27d3864f20ea808ad5b63572f5b986a42a649c/jupyter_dark_detect-0.1.0-py3-none-any.whl", hash = "sha256:198a7fa1270c6ce1ac2fd056cea9300e018bb8d04211de4c946cbe9e03e7a89d", size = 7978, upload-time = "2025-07-27T16:20:12.167Z" },
+]
+
+[[package]]
 name = "jupyterlab-widgets"
 version = "3.0.16"
 source = { registry = "https://pypi.org/simple" }
@@ -1309,6 +1322,7 @@ dependencies = [
     { name = "datasets" },
     { name = "huggingface-hub" },
     { name = "ipywidgets" },
+    { name = "jupyter-dark-detect" },
     { name = "markdown" },
     { name = "matplotlib", version = "3.10.9", source = { registry = "https://pypi.org/simple" }, marker = "python_full_version < '3.11'" },
     { name = "matplotlib", version = "3.11.0", source = { registry = "https://pypi.org/simple" }, marker = "python_full_version >= '3.11'" },
@@ -1335,6 +1349,7 @@ requires-dist = [
     { name = "datasets", specifier = "~=5.0" },
     { name = "huggingface-hub", specifier = "~=1.21" },
     { name = "ipywidgets", specifier = "~=8.1" },
+    { name = "jupyter-dark-detect", specifier = "~=0.1" },
     { name = "markdown", specifier = "~=3.10" },
     { name = "matplotlib", specifier = "~=3.10" },
     { name = "pandas", specifier = "~=2.3" },

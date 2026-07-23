@@ -56,6 +56,20 @@
 }
 
 /*
+ * Hide Tabulator's header tooltips.
+ */
+.tabulator-tooltip {
+    display: none !important;
+}
+
+/*
+ * Hide column sorter on empty columns, where it can create visual artifacts.
+ */
+.tabulator-header .tabulator-col.empty .tabulator-col-sorter {
+    display: none !important;
+}
+
+/*
  * Match the Tabulator row hover color to the Architecture tab's.
  */
 .pnx-tabulator.tabulator .tabulator-tableholder .tabulator-table .tabulator-row.tabulator-selectable:hover {

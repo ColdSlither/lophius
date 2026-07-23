@@ -4,9 +4,11 @@
 from __future__ import annotations
 
 import os
+from contextlib import suppress
 from pathlib import Path
 from typing import Any, cast, overload
 
+import jupyter_dark_detect
 import panel as pn
 
 from .models import Model as Model
@@ -19,14 +21,30 @@ from .outputs import Outputs as Outputs
 from .prompts import Prompts as Prompts
 
 _CSS_PATH = Path(__file__).parent / "styles.css"
+_DARK_CSS_PATH = Path(__file__).parent / "styles_dark.css"
+_JSONEDITOR_DARK_CSS_PATH = Path(__file__).parent / "jsoneditor_dark.css"
 
 
-def init():
+def is_dark() -> bool:
+    with suppress(Exception):
+        # Special handling for Colab, which is not supported
+        # by jupyter_dark_detect.
+        import google.colab.output  # ty:ignore[unresolved-import]
+
+        return google.colab.output.eval_js(
+            "document.documentElement.getAttribute('theme') === 'dark'"
+        )
+    return jupyter_dark_detect.is_dark()
+
+
+def init() -> None:
     """Initialize Lophius for notebook use.
 
     Call this once, before displaying any Lophius viewer (e.g. a
     :class:`~lophius.Model` or :class:`~lophius.Prompts`) in a notebook.
     """
+    dark = is_dark()
+
     pn.extension(
         "ace",
         "codeeditor",
@@ -34,6 +52,7 @@ def init():
         "plotly",
         "tabulator",
         design="material",
+        theme="dark" if dark else "default",
         sizing_mode="stretch_width",
     )
 
@@ -41,6 +60,10 @@ def init():
     # Append the module color-coding rules, which are generated from the role
     # table and the shared Material palette so they stay in sync with them.
     pn.config.raw_css.append(_module_color_css())
+    if dark:
+        # Append the dark-theme overrides.
+        pn.config.raw_css.append(_DARK_CSS_PATH.read_text())
+        pn.config.raw_css.append(_JSONEDITOR_DARK_CSS_PATH.read_text())
 
 
 @overload

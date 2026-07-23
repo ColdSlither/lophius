@@ -1,0 +1,88 @@
+/* Based on https://github.com/josdejong/jsoneditor/blob/449cb969d0ad6fd2aeb77d1c0ebed6c9020b9de9/examples/css/darktheme.css */
+
+div.jsoneditor,
+div.jsoneditor-menu {
+    border-color: #4b4b4b !important;
+}
+
+div.jsoneditor-menu {
+    background-color: #4b4b4b !important;
+}
+
+div.jsoneditor-tree,
+div.jsoneditor textarea.jsoneditor-text {
+    background-color: var(--mdc-theme-background) !important;
+    color: var(--mdc-theme-text-primary-on-background) !important;
+}
+
+div.jsoneditor-field,
+div.jsoneditor-value {
+    color: var(--mdc-theme-text-primary-on-background) !important;
+}
+
+table.jsoneditor-search div.jsoneditor-frame {
+    background: var(--mdc-theme-background) !important;
+}
+
+tr.jsoneditor-highlight,
+tr.jsoneditor-selected {
+    background-color: var(--mdc-theme-background) !important;
+}
+
+div.jsoneditor-field[contenteditable=true]:focus,
+div.jsoneditor-field[contenteditable=true]:hover,
+div.jsoneditor-value[contenteditable=true]:focus,
+div.jsoneditor-value[contenteditable=true]:hover,
+div.jsoneditor-field.jsoneditor-highlight,
+div.jsoneditor-value.jsoneditor-highlight {
+    background-color: var(--mdc-theme-background) !important;
+    border-color: var(--mdc-theme-background) !important;
+}
+
+div.jsoneditor-field.jsoneditor-highlight-active,
+div.jsoneditor-field.jsoneditor-highlight-active:focus,
+div.jsoneditor-field.jsoneditor-highlight-active:hover,
+div.jsoneditor-value.jsoneditor-highlight-active,
+div.jsoneditor-value.jsoneditor-highlight-active:focus,
+div.jsoneditor-value.jsoneditor-highlight-active:hover {
+    background-color: #b1b1b1 !important;
+    border-color: #b1b1b1 !important;
+}
+
+div.jsoneditor-tree button:focus {
+    background-color: var(--mdc-theme-background) !important;
+    outline-color: #333333 !important;
+}
+
+div.jsoneditor-readonly {
+    color: #acacac !important;
+}
+
+div.jsoneditor td.jsoneditor-separator {
+    color: #acacac !important;
+}
+
+div.jsoneditor-value.jsoneditor-string {
+    color: #00ff88 !important;
+}
+
+div.jsoneditor-value.jsoneditor-object,
+div.jsoneditor-value.jsoneditor-array {
+    color: #bababa !important;
+}
+
+div.jsoneditor-value.jsoneditor-number {
+    color: #ff4040 !important;
+}
+
+div.jsoneditor-value.jsoneditor-boolean {
+    color: #ff8048 !important;
+}
+
+div.jsoneditor-value.jsoneditor-null {
+    color: #49a7fc !important;
+}
+
+div.jsoneditor-value.jsoneditor-invalid {
+    color: white !important;
+}
