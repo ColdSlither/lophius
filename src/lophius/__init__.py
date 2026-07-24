@@ -4,7 +4,6 @@
 from __future__ import annotations
 
 import os
-from contextlib import suppress
 from pathlib import Path
 from typing import Any, cast, overload
 
@@ -19,6 +18,7 @@ from .outputs import Generation as Generation
 from .outputs import Output as Output
 from .outputs import Outputs as Outputs
 from .prompts import Prompts as Prompts
+from .shared import _in_colab
 
 _CSS_PATH = Path(__file__).parent / "styles.css"
 _DARK_CSS_PATH = Path(__file__).parent / "styles_dark.css"
@@ -26,7 +26,7 @@ _JSONEDITOR_DARK_CSS_PATH = Path(__file__).parent / "jsoneditor_dark.css"
 
 
 def is_dark() -> bool:
-    with suppress(Exception):
+    if _in_colab():
         # Special handling for Colab, which is not supported
         # by jupyter_dark_detect.
         import google.colab.output  # ty:ignore[unresolved-import]
@@ -43,6 +43,39 @@ def init() -> None:
     Call this once, before displaying any Lophius viewer (e.g. a
     :class:`~lophius.Model` or :class:`~lophius.Prompts`) in a notebook.
     """
+    if _in_colab():
+        print(
+            "NOTE: Lophius supports Colab on a best-effort basis. "
+            "Most things work, but interactivity can be flaky because of "
+            "fundamental limitations of Colab's frontend-backend "
+            "communication channel."
+        )
+
+        # From the Colab docs:
+        # "Support for third party widgets (widgets outside of the ipywidgets
+        # package) needs to be enabled separately. Support for these widgets
+        # will be loaded from a CDN external from Colab."
+        import google.colab.output  # ty:ignore[unresolved-import]
+
+        google.colab.output.enable_custom_widget_manager()
+
+        # Suppress Bokeh's "reference already known" warning, which is an
+        # expected artifact of the ipywidgets comm path Panel uses in Colab:
+        # Document patches round-trip through the same document, so the
+        # deserializer sees definitions for models it already holds. Panel
+        # itself silences this exact warning for VSCode (which uses the same
+        # comm path) via ``_ignore_bokeh_warnings``, but omits it for the
+        # Colab branch; this applies the identical filter there.
+        import warnings
+
+        from bokeh.util.warnings import BokehUserWarning
+
+        warnings.filterwarnings(
+            "ignore",
+            category=BokehUserWarning,
+            message="reference already known",
+        )
+
     dark = is_dark()
 
     pn.extension(

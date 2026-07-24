@@ -6,6 +6,7 @@ from __future__ import annotations
 import asyncio
 import gc
 import json
+import sys
 from collections.abc import Callable
 from typing import TYPE_CHECKING, Any
 
@@ -85,6 +86,15 @@ def _token_text(tokenizer: PreTrainedTokenizerBase, token_id: int) -> str:
 _VIEWER_HEIGHT = 830
 
 
+def _in_colab() -> bool:
+    """Return whether the code is running inside a Google Colab notebook.
+
+    Returns:
+        ``True`` when running under Google Colab.
+    """
+    return "google.colab" in sys.modules
+
+
 def _defer(callback: Callable[[], None]) -> None:
     """Run a callback on the next event-loop iteration, after the current render.
 
@@ -104,9 +114,30 @@ def _defer(callback: Callable[[], None]) -> None:
     Outside a running loop (e.g. a plain script) there is no separate render
     step to defer past, so the callback is simply run inline.
 
+    **Google Colab is a deliberate exception and runs the callback inline.**
+    Deferring depends on the mutations the callback performs (mounting the
+    built UI and clearing the ``loading`` flag) being *pushed* from the kernel
+    to the browser over Bokeh's comm channel, *after* the initial
+    ``_repr_mimebundle_`` output has rendered. Classic Jupyter and JupyterLab
+    deliver such server-initiated updates reliably, but Colab does not: it
+    renders the initial MIME bundle (the empty, blocked spinner) yet never
+    applies the later model updates for an embedded Panel document, so a
+    deferred build's ``loading = False`` and its mounted content never arrive
+    and the spinner spins forever. Running inline instead bakes the finished
+    UI -- content mounted, spinner already cleared -- straight into the initial
+    bundle that Colab *does* render. The spinner-first effect is forgone there
+    (there is no reliable push to reveal the result with), but the viewer
+    actually completes, which matters far more.
+
     Args:
         callback: A zero-argument, non-coroutine function to run.
     """
+    # Colab cannot receive the post-render push a deferred build relies on, so
+    # build inline and let the finished UI go out with the initial render.
+    if _in_colab():
+        callback()
+        return
+
     try:
         loop = asyncio.get_running_loop()
     except RuntimeError:

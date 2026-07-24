@@ -4,6 +4,15 @@
  */
 
 /*
+ * Fix style inconsistencies in Colab.
+ */
+:host,
+:root {
+    --jp-layout-color0: transparent !important;
+    --jp-cell-editor-background: transparent !important;
+}
+
+/*
  * Use tabular (fixed-width) figures everywhere, so digits align in columns and
  * numbers don't jitter as their values change.
  */

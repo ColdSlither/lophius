@@ -34,6 +34,7 @@ from .shared import (
     _TOKEN_COLUMN_STYLESHEET,
     _VIEWER_HEIGHT,
     _defer,
+    _in_colab,
     _link_switch_visibility,
     _token_text,
 )
@@ -1175,7 +1176,16 @@ class ModelViewer(Viewer):
             # must not interact with the stale UI while that happens.
             self._container.loading = True
             # Yield so both loading overlays are shown before the reload begins.
-            await asyncio.sleep(0)
+            # Skipped in Colab: the yield detaches the post-yield work into a
+            # separate continuation whose resulting model changes (the rebuilt
+            # tabs, the cleared spinner) Colab never pushes to the browser, so
+            # the button would appear to do nothing. Running straight through
+            # instead keeps the whole handler in one event dispatch, whose
+            # changes are batched into the single push Colab does deliver -- at
+            # the cost of the intermediate spinner, which relies on that same
+            # missing mid-handler push anyway.
+            if not _in_colab():
+                await asyncio.sleep(0)
             try:
                 reload()
                 # Refresh the tabs whose content is derived from the model so

@@ -12,12 +12,12 @@ div.jsoneditor-menu {
 div.jsoneditor-tree,
 div.jsoneditor textarea.jsoneditor-text {
     background-color: var(--mdc-theme-background) !important;
-    color: var(--mdc-theme-text-primary-on-background) !important;
+    color: var(--mdc-theme-on-background) !important;
 }
 
 div.jsoneditor-field,
 div.jsoneditor-value {
-    color: var(--mdc-theme-text-primary-on-background) !important;
+    color: var(--mdc-theme-on-background) !important;
 }
 
 table.jsoneditor-search div.jsoneditor-frame {

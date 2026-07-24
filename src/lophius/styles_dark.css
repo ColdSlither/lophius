@@ -3,6 +3,11 @@
  * Copyright (C) 2026  Philipp Emanuel Weidmann <pew@worldwidemann.com> + contributors
  */
 
+:host,
+:root {
+    color-scheme: dark;
+}
+
 .pnx-tabulator.tabulator .tabulator-tableholder .tabulator-table .tabulator-row.tabulator-selectable:hover {
     background-color: rgba(255, 255, 255, 0.08) !important;
 }
