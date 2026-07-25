@@ -44,11 +44,17 @@ def init() -> None:
     :class:`~lophius.Model` or :class:`~lophius.Prompts`) in a notebook.
     """
     if _in_colab():
-        print(
-            "NOTE: Lophius supports Colab on a best-effort basis. "
-            "Most things work, but interactivity can be flaky because of "
-            "fundamental limitations of Colab's frontend-backend "
-            "communication channel."
+        from IPython.display import HTML, display
+
+        display(
+            HTML(
+                '<font color="yellow">'
+                "<b>Lophius supports Colab on a best-effort basis.</b> "
+                "Most things work, but interactivity can be flaky because of "
+                "fundamental limitations of Colab's frontend-backend "
+                "communication channel."
+                "</font>"
+            )
         )
 
         # From the Colab docs:
@@ -75,6 +81,23 @@ def init() -> None:
             category=BokehUserWarning,
             message="reference already known",
         )
+
+        # Suppress the family of benign comm-race log messages emitted when a
+        # model is updated on one side of the channel while being removed on
+        # the other.
+        import logging
+
+        class _DropCommRaceWarnings(logging.Filter):
+            def filter(self, record: logging.LogRecord) -> bool:
+                message = record.getMessage()
+                return (
+                    "previously known reference" not in message
+                    and "could not be deserialized" not in message
+                )
+
+        comm_race_filter = _DropCommRaceWarnings()
+        for logger_name in ("", "param"):
+            logging.getLogger(logger_name).addFilter(comm_race_filter)
 
     dark = is_dark()
 

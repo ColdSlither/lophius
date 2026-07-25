@@ -1164,6 +1164,21 @@ class ModelViewer(Viewer):
             styles={"flex": "0 0 auto"},
         )
 
+        def _reload_colab(event: Any) -> None:
+            # A *synchronous* handler, used only in Colab. A coroutine handler
+            # (as used elsewhere) is scheduled by param as a detached task off
+            # the button's ``clicks`` watcher dispatch, and Colab does not push
+            # the model changes such a task produces -- so the reload would
+            # happen but the rebuilt tabs would never reach the browser. Run
+            # synchronously instead: the whole reload and tab rebuild then
+            # execute inline within the frontend-triggered ``clicks`` dispatch,
+            # whose resulting changes Colab does deliver. The loading overlays
+            # are skipped because showing them relies on a mid-handler push
+            # Colab cannot perform anyway; the UI simply blocks until the
+            # rebuilt tabs appear.
+            reload()
+            self._rebuild_dynamic_tabs()
+
         async def _reload(event: Any) -> None:
             # Rebuild the underlying object from the current (edited)
             # configuration so that construction-time options take effect. This
@@ -1176,16 +1191,7 @@ class ModelViewer(Viewer):
             # must not interact with the stale UI while that happens.
             self._container.loading = True
             # Yield so both loading overlays are shown before the reload begins.
-            # Skipped in Colab: the yield detaches the post-yield work into a
-            # separate continuation whose resulting model changes (the rebuilt
-            # tabs, the cleared spinner) Colab never pushes to the browser, so
-            # the button would appear to do nothing. Running straight through
-            # instead keeps the whole handler in one event dispatch, whose
-            # changes are batched into the single push Colab does deliver -- at
-            # the cost of the intermediate spinner, which relies on that same
-            # missing mid-handler push anyway.
-            if not _in_colab():
-                await asyncio.sleep(0)
+            await asyncio.sleep(0)
             try:
                 reload()
                 # Refresh the tabs whose content is derived from the model so
@@ -1195,7 +1201,7 @@ class ModelViewer(Viewer):
                 reload_button.loading = False
                 self._container.loading = False
 
-        reload_button.on_click(_reload)
+        reload_button.on_click(_reload_colab if _in_colab() else _reload)
 
         controls = pn.FlexBox(
             alert,

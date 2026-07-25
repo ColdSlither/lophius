@@ -343,27 +343,40 @@ _ATTENTION_MATRIX_STYLESHEET = """
     font-size: 0.7rem;
     word-break: break-all;
 }
-/* Tabulator sets the column title to ``nowrap`` with ellipsis by default;
-   override so long token headers wrap instead of being clipped. */
+
 .tabulator-col-title {
     white-space: normal !important;
     text-overflow: clip !important;
 }
-/* Distinguish the two axes by color, both bold: column (key) headers in dark
-   red, row (query) headers in dark green -- chosen dark and far apart from each
-   other and from the blue cell gradient. */
+
 .tabulator-col-title {
     color: %(key)s;
     font-weight: bold;
 }
+
 .tabulator-cell[tabulator-field="index"] {
     color: %(query)s;
     font-weight: bold;
 }
-/* Remove the row separator. */
+
+.tabulator-col,
+.tabulator-cell[tabulator-field="index"] {
+    background-color: var(--panel-background-color) !important;
+}
+
+.tabulator .tabulator-header {
+    border-bottom: 1px solid var(--panel-border-color) !important;
+}
+
+.tabulator-cell[tabulator-field="index"],
+.tabulator-col.tabulator-frozen {
+    border-right: 1px solid var(--panel-border-color) !important;
+}
+
 .tabulator-row {
     border-bottom: none !important;
 }
+
 /* Disable Tabulator's built-in hover feedback (a row background tint),
    so the only hover feedback shown is the custom cell/header box-shadow
    highlight applied by ``_attention_cell_mouse_enter``. */
@@ -1136,12 +1149,22 @@ class OutputViewer(Viewer):
         # discards its stale result instead of overwriting a newer plot.
         self._hs_generation = 0
 
-        # Async watchers handle interactive updates: Panel runs coroutine
-        # callbacks within the document context, so their plot updates reach the
-        # browser, and the reduction can run off the event loop.
-        layer_menu.param.watch(self._on_hidden_states_change, "active")
-        method_group.param.watch(self._on_hidden_states_change, "value")
-        dims_group.param.watch(self._on_hidden_states_change, "value")
+        # Interactive updates: elsewhere an async watcher runs the reduction
+        # off the event loop behind a loading overlay; in Colab a *synchronous*
+        # watcher is required instead. A coroutine watcher is scheduled by param
+        # as a detached task off the widget's change dispatch, and Colab does
+        # not push the model changes such a task produces -- so the plot would
+        # never update (see ``_on_hidden_states_change_colab``). The synchronous
+        # handler runs inline within the frontend-triggered change dispatch,
+        # whose resulting changes Colab does deliver.
+        handler = (
+            self._on_hidden_states_change_colab
+            if _in_colab()
+            else self._on_hidden_states_change
+        )
+        layer_menu.param.watch(handler, "active")
+        method_group.param.watch(handler, "value")
+        dims_group.param.watch(handler, "value")
 
         # A box-selection in the plot records the selected prompts (and the
         # displayed layer) on the output, exposing them via
@@ -1212,6 +1235,33 @@ class OutputViewer(Viewer):
             return
         self._hs_plot_pane.object = figure
         self._hs_plot_pane.loading = False
+        self._hs_legend.object = legend_html
+
+    def _on_hidden_states_change_colab(self, _event: Any) -> None:
+        """Recompute and redraw the plot after a control change, in Colab.
+
+        The *synchronous* counterpart of :meth:`_on_hidden_states_change`, wired
+        as the watcher only in Colab. A coroutine watcher is scheduled by param
+        as a detached task whose resulting model changes Colab does not push to
+        the browser, so the plot never updates; running synchronously keeps the
+        reduction and redraw inline within the frontend-triggered change
+        dispatch, whose changes Colab does deliver. The reduction runs on the
+        event-loop thread (blocking the UI briefly) and there is no loading
+        overlay -- showing one relies on the same missing mid-handler push --
+        and the generation guard is unnecessary since a synchronous run cannot
+        be interleaved with another.
+
+        Args:
+            _event: The parameter-change event (unused; the selection is read
+                from the stored widgets).
+        """
+        self._hs_generation += 1
+
+        # Clear the stale selection (see ``_on_hidden_states_change``).
+        self.output._set_hidden_state_selection(None, self._hs_layer_row)
+
+        figure, legend_html = self._compute_hidden_states_figure()
+        self._hs_plot_pane.object = figure
         self._hs_legend.object = legend_html
 
     @staticmethod
@@ -1777,6 +1827,21 @@ class OutputViewer(Viewer):
             An async click handler.
         """
 
+        def _capture_colab(event: Any) -> None:
+            # A *synchronous* handler, used only in Colab. A coroutine handler
+            # (as used elsewhere) is scheduled by param as a detached task off
+            # the button's ``clicks`` watcher dispatch, and Colab does not push
+            # the model changes such a task produces -- so the capture would
+            # happen but the rebuilt tabs would never reach the browser. Run
+            # synchronously instead: the capture and tab rebuild then execute
+            # inline within the frontend-triggered ``clicks`` dispatch, whose
+            # resulting changes Colab does deliver. The loading overlays are
+            # skipped because showing them relies on a mid-handler push Colab
+            # cannot perform anyway; the UI simply blocks until the rebuilt
+            # tabs appear.
+            self.output._capture_signal(signal)
+            self._rebuild_tabs()
+
         async def _capture(event: Any) -> None:
             # A coroutine so the loading states set below are flushed to the
             # browser (at the ``await`` yield) before the blocking re-run runs;
@@ -1786,16 +1851,7 @@ class OutputViewer(Viewer):
             # must not interact with the stale UI while that happens.
             self._container.loading = True
             # Yield so both loading overlays are shown before the re-run begins.
-            # Skipped in Colab: the yield detaches the post-yield work into a
-            # separate continuation whose resulting model changes (the rebuilt
-            # tabs, the cleared spinner) Colab never pushes to the browser, so
-            # the button would appear to do nothing. Running straight through
-            # instead keeps the whole handler in one event dispatch, whose
-            # changes are batched into the single push Colab does deliver -- at
-            # the cost of the intermediate spinner, which relies on that same
-            # missing mid-handler push anyway.
-            if not _in_colab():
-                await asyncio.sleep(0)
+            await asyncio.sleep(0)
             try:
                 self.output._capture_signal(signal)
                 self._rebuild_tabs()
@@ -1803,7 +1859,7 @@ class OutputViewer(Viewer):
                 button.loading = False
                 self._container.loading = False
 
-        return _capture
+        return _capture_colab if _in_colab() else _capture
 
     @staticmethod
     def _tab_container(*objects: Any) -> pn.viewable.Viewable:

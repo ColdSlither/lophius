@@ -13,7 +13,7 @@ import panel_material_ui as pmui
 from panel.viewable import Viewer
 
 from .models import Model, Models
-from .shared import _MATERIAL_COLORS, _VIEWER_HEIGHT
+from .shared import _MATERIAL_COLORS, _VIEWER_HEIGHT, _in_colab
 
 # The name shown for (and role serialized from) the human's messages.
 _HUMAN_USER = "User"
@@ -410,15 +410,32 @@ class _BaseChatViewer(Viewer):
 
         Returns:
             The chat interface next to a permanent, fixed-width configuration
-            column on the right.
+            column on the right. In Colab, a dismissable notice about that
+            environment's limitations sits above them.
         """
         # The chat fills the remaining width while the configuration column
         # keeps its fixed width on the right.
-        return pn.Row(
+        chat_row = pn.Row(
             self._chat_interface,
             self._config_panel,
             sizing_mode="stretch_width",
         )
+
+        if _in_colab():
+            notice = pmui.Alert(
+                object=(
+                    "**Running in Colab.** Streaming is not supported. Replies "
+                    "appear only once generation finishes. The chat may stop "
+                    "responding after a while; re-run the cell to restore it."
+                ),
+                severity="info",
+                closeable=True,
+                margin=(5, 0),
+                sizing_mode="stretch_width",
+            )
+            return pn.Column(notice, chat_row, sizing_mode="stretch_width")
+
+        return chat_row
 
 
 class ModelChatViewer(_BaseChatViewer):
@@ -453,6 +470,15 @@ class ModelChatViewer(_BaseChatViewer):
         # "Assistant"). A single model needs no disambiguation.
         self._label = _model_labels([model])[0]
         super().__init__(model, **params)
+
+        # In Colab, swap the streaming (generator) callback for the
+        # non-streaming coroutine one, which is the only form that displays
+        # correctly there (see ``_respond_colab``). The callback's type
+        # (generator vs. coroutine) is fixed at definition time and inspected
+        # by Panel, so the choice is made here by wiring the right method
+        # rather than by branching inside a single callback.
+        if _in_colab():
+            self._chat_interface.callback = self._respond_colab
 
         # Label the callback's replies with the model's identifier. The default
         # ``role_names`` maps ``callback_user`` to the ``assistant`` role, so
@@ -527,6 +553,48 @@ class ModelChatViewer(_BaseChatViewer):
         for chunk in self.model.stream_chat(messages, **self._chat_kwargs()):
             reply += chunk
             yield reply
+
+    async def _respond_colab(
+        self,
+        contents: str,
+        user: str,
+        instance: pmui.ChatInterface,
+    ) -> str:
+        """Non-streaming reply callback used in Colab.
+
+        Colab's transport does not deliver the per-token content updates a
+        streaming (generator) callback produces: Panel iterates a generator
+        callback with ``async for``, upserting the reply message on every
+        yield, and those repeated mutations of the already-shown message never
+        reach the browser (only the first lands). A plain coroutine that
+        *returns* the whole reply is dispatched differently -- Panel upserts it
+        exactly once -- which does display correctly in Colab. This method is
+        that coroutine; it is wired as the callback only in Colab (see
+        :meth:`ModelChatViewer.__init__`). The reply is not streamed, but it is
+        shown in full once generation finishes.
+
+        The signature and behavior otherwise mirror :meth:`_respond`; the whole
+        reply is collected before returning.
+
+        Args:
+            contents: The latest user message (unused; the full conversation is
+                read from ``instance`` instead so earlier turns are included).
+            user: The name of the user who sent the message (unused).
+            instance: The chat interface the message was sent to.
+
+        Returns:
+            The model's complete reply.
+        """
+        messages = _serialize(instance)
+        # Run the generation synchronously, without awaiting: any suspend/resume
+        # boundary (e.g. ``await asyncio.to_thread(...)``) detaches the rest of
+        # the callback into a continuation whose result Colab does not push to
+        # the browser, so the reply never appears. A coroutine that blocks
+        # start-to-finish and returns its value in one step is the form that
+        # displays correctly there. This does freeze the UI for the duration of
+        # generation, but that is acceptable in Colab (streaming is forgone
+        # anyway) and is how a working Colab chat callback behaves.
+        return "".join(self.model.stream_chat(messages, **self._chat_kwargs()))
 
 
 class ModelsChatViewer(_BaseChatViewer):
@@ -696,7 +764,39 @@ class ModelsChatViewer(_BaseChatViewer):
         # which models this round iterates; it takes effect from the next round.
         selected_models = self._selected_models()
 
-        replies: list[tuple[str, pmui.ChatMessage]] = []
+        # In Colab, a streaming (per-chunk) update to an already-sent message
+        # is a detached-task mutation that Colab does not push to the browser,
+        # so the replies would never appear (the same limitation that makes the
+        # single-model chat non-streaming there; see ``ModelChatViewer``).
+        # Instead, generate each reply in full *synchronously* and send it as a
+        # single, fully-formed message -- a structural append, which Colab does
+        # deliver. The whole handler runs without an ``await`` suspend point, so
+        # every send (and the selection-control setup below) lands in one
+        # dispatch that Colab pushes as a batch.
+        if _in_colab():
+            replies: list[tuple[str, pmui.ChatMessage]] = []
+            for index, model in selected_models:
+                label = self._labels[index]
+                reply = "".join(model.stream_chat(messages, **chat_kwargs))
+                # Send the message fully-formed (content, user, and per-model
+                # color class all at creation), rather than sending an empty
+                # message and mutating it, since post-send content/attribute
+                # mutations do not push in Colab.
+                message = cast(
+                    pmui.ChatMessage,
+                    instance.send(
+                        reply,
+                        user=label,
+                        respond=False,
+                        css_classes=[f"model-{index}"],
+                    ),
+                )
+                replies.append((label, message))
+            if replies:
+                self._attach_selection_controls(replies)
+            return
+
+        replies = []
         try:
             for index, model in selected_models:
                 label = self._labels[index]
