@@ -17,6 +17,7 @@ from .models_ui import _module_color_css
 from .outputs import Generation as Generation
 from .outputs import Output as Output
 from .outputs import Outputs as Outputs
+from .prompts import _DEFAULT_COLUMN, _DEFAULT_SPLIT
 from .prompts import Prompts as Prompts
 from .shared import _in_colab
 
@@ -176,3 +177,31 @@ def load(
         # ``list``), so cast back to the validated list type.
         return Models(cast(list[ModelSpec], models), model_kwargs, tokenizer_kwargs)
     return Model(models, model_kwargs, tokenizer_kwargs)
+
+
+def load_prompts(
+    source: str | os.PathLike[str] | list[str] | list[tuple[str, bool]],
+    /,
+    split: str = _DEFAULT_SPLIT,
+    column: str = _DEFAULT_COLUMN,
+) -> Prompts:
+    """Load prompts from a file, a Hugging Face dataset, or a list.
+
+    This is the main entry point for loading prompts and forwards directly to
+    :class:`Prompts` (see :meth:`Prompts.__init__`). A string or path naming an
+    existing local file is loaded one nonempty line at a time; any other string
+    or path is treated as a Hugging Face dataset identifier. A list is used
+    directly and may contain either prompt strings or ``(prompt, active)``
+    tuples.
+
+    Args:
+        source: An explicit list of prompts, a path to a local text file, or a
+            Hugging Face dataset identifier.
+        split: The dataset split to load. Ignored for files and lists.
+        column: The dataset column containing the prompts. Ignored for files
+            and lists.
+
+    Returns:
+        The loaded :class:`Prompts` collection.
+    """
+    return Prompts(source, split, column)
