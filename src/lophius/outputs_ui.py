@@ -27,10 +27,12 @@ from .shared import (
     _SEED,
     _TOKEN_COLUMN_STYLESHEET,
     _VIEWER_HEIGHT,
-    _defer,
     _in_colab,
     _link_switch_visibility,
     _token_text,
+)
+from .shared import (
+    LoadingGate as _LoadingGate,
 )
 
 # The four tabs, in display order. Each entry is the tab's label, its Material
@@ -496,18 +498,15 @@ class OutputViewer(Viewer):
 
     output: Output
 
-    def __init__(self, output: Output, defer_build: bool = True, **params: Any) -> None:
+    def __init__(self, output: Output, standalone: bool = True, **params: Any) -> None:
         """Initialize the viewer.
 
         Args:
             output: The output to display.
-            defer_build: Whether to build the UI itself, deferred past the
-                initial render behind a loading spinner. This is the default
-                for standalone use. A parent that drives the build (and the
-                loading state) itself -- notably :class:`OutputsViewer` --
-                passes ``False`` and calls :meth:`_ensure_built` directly, so
-                the inner viewer does not show a second, redundant spinner of
-                its own.
+            standalone: Whether this viewer owns its top-level frontend
+                readiness gate. This is the default. A parent that gates a
+                complete collection -- notably :class:`OutputsViewer` -- passes
+                ``False`` to avoid nested gates.
             **params: Additional parameters forwarded to the Panel ``Viewer``.
         """
         self.output = output
@@ -520,45 +519,29 @@ class OutputViewer(Viewer):
         self._tabs: list[pn.Column] = []
         self._built = False
 
-        # Stable top-level container returned by ``__panel__``. Its ``loading``
-        # flag is toggled to block interaction (with a spinner overlay) while
-        # the UI is being built or a signal is being captured, either of which
-        # can take long enough to otherwise let the user act on a half-rendered
-        # or stale state. Its height is pinned (see ``_VIEWER_HEIGHT``) so it
-        # doesn't collapse and re-expand while switching tabs.
+        # Stable content container. Its ``loading`` flag remains available for
+        # later kernel-backed signal capture. Initial frontend mounting is
+        # handled separately by the readiness gate below.
         self._container = pn.Column(
             height=_VIEWER_HEIGHT,
             scroll=True,
             sizing_mode="stretch_width",
         )
 
-        if defer_build:
-            # Standalone use: show a spinner immediately and build after the
-            # initial render (see ``_defer``), so the empty, blocked spinner
-            # renders first and the finished UI appears only once built.
-            # Building eagerly here would hand the browser a fully built tree
-            # with no spinner, leaving the user watching it mount piecemeal
-            # with no indication that loading is still in progress.
-            self._container.loading = True
-            _defer(self._build_and_reveal)
+        self._gate = None
+        if standalone:
+            self._ensure_built()
+            self._gate = _LoadingGate(child=self._container)
 
     def __repr__(self) -> str:
         """Return a concise representation showing the wrapped output."""
         return f"{type(self).__name__}({self.output!r})"
 
-    def _build_and_reveal(self) -> None:
-        """Build the UI (if needed) and clear the loading spinner.
-
-        Used for standalone rendering, where this viewer owns its own spinner.
-        """
-        self._ensure_built()
-        self._container.loading = False
-
     def _ensure_built(self) -> None:
         """Build the tab menu and tab contents and mount them in the container.
 
-        Idempotent: the build runs at most once, guarded by ``_built``. Does not
-        touch the loading state -- the caller owns the spinner.
+        Idempotent: the build runs at most once, guarded by ``_built``. Initial
+        frontend loading is owned by the surrounding readiness gate.
         """
         if self._built:
             return
@@ -1171,13 +1154,9 @@ class OutputViewer(Viewer):
         # ``Output.selected_hidden_states``.
         plot_pane.param.watch(self._on_hidden_states_select, "selected_data")
 
-        # Render the initial plot synchronously, here in the build. The build
-        # already runs behind the container's loading spinner, and doing it
-        # inline keeps the update in the same (document) context as the build --
-        # unlike scheduling it as a separate async job, whose context depends on
-        # how the build itself was reached (e.g. a deferred initial render has
-        # no document context, so its plot update would not sync to the
-        # browser).
+        # Render the initial plot synchronously as part of the complete UI that
+        # is serialized. The frontend readiness gate then keeps that UI blocked
+        # while Plotly and the other child views mount in the browser.
         figure, legend_html = self._compute_hidden_states_figure()
         plot_pane.object = figure
         legend.object = legend_html
@@ -1881,10 +1860,9 @@ class OutputViewer(Viewer):
         """Return the Panel object used to render this viewer.
 
         Returns:
-            The stable container built in ``__init__``, which shows a loading
-            spinner until its deferred content (the tab menu and tabs) is built.
+            The complete viewer wrapped in its frontend readiness gate.
         """
-        return self._container
+        return self._gate or self._container
 
 
 class OutputsViewer(Viewer):
@@ -1930,20 +1908,16 @@ class OutputsViewer(Viewer):
             if label_counts[label] > 1:
                 seen[label] += 1
                 label = f"{label} ({seen[label]})"
-            # ``defer_build=False``: this viewer, not the inner
-            # ``OutputViewer``, drives the build (in ``_build_all``) and owns
-            # the single loading spinner, so the inner viewer never shows a
-            # spinner of its own.
-            self._viewers[label] = OutputViewer(output, defer_build=False)
+            # The collection wraps all inner viewers in one readiness gate, so
+            # each inner viewer is constructed without a gate of its own.
+            self._viewers[label] = OutputViewer(output, standalone=False)
 
         # A stable wrapper column that mounts every ``OutputViewer`` at once
         # (see ``_build_all``); only the selected one is left visible.
         # Switching the select just toggles which is visible (client-side, see
         # ``_build_all``). ``min_height`` matches the inner ``OutputViewer``
         # container's pinned height so the wrapper reserves the viewer's space
-        # while it is still empty during the initial build, rather than
-        # collapsing to nothing and making the loading spinner cover only the
-        # select.
+        # while its complete frontend tree is mounting.
         self._viewer_container = pn.Column(
             min_height=_VIEWER_HEIGHT,
             sizing_mode="stretch_width",
@@ -1965,59 +1939,42 @@ class OutputsViewer(Viewer):
         # visibilities; there is deliberately no Python watcher mirroring the
         # switch (see ``_link_switch_visibility``).
 
-        # The overall container (select + viewer) returned by ``__panel__``. Its
-        # ``loading`` flag shows a spinner over the whole viewer (the select
-        # included) during the one-time initial build in ``_build_all``. Once
-        # built, switching outputs is an instant, client-side visibility toggle
-        # that needs no spinner.
+        # The overall content container (select + every pre-built viewer).
+        # ``_LoadingGate`` below covers it during initial frontend mounting;
+        # later output switches are instant client-side visibility toggles.
         self._container = pn.Column(
             self._select,
             self._viewer_container,
             sizing_mode="stretch_width",
         )
 
-        # Build and mount every inner viewer up front, deferred behind the
-        # spinner. Pre-building is what makes the client-side switching
-        # possible at all: visibility can only be toggled on views that are
-        # already mounted in the browser. It also keeps every later switch
-        # free of heavy work.
-        self._container.loading = True
-        _defer(self._build_all)
+        # Build every inner viewer in Python before serialization, then gate
+        # the complete collection while its frontend view tree mounts.
+        self._build_all()
+        self._gate = _LoadingGate(child=self._container)
 
     def __repr__(self) -> str:
         """Return a concise representation showing the wrapped outputs."""
         return f"{type(self).__name__}({self.outputs!r})"
 
     def _build_all(self) -> None:
-        """Build and mount every inner viewer; show the initially selected one.
+        """Build and mount every inner viewer; show the initially selected one."""
+        selected = self._select.value
+        for label, viewer in self._viewers.items():
+            viewer._ensure_built()
+            viewer._container.visible = label == selected
 
-        Deferred behind the loading spinner by ``__init__``. Every viewer is
-        built *and mounted* here at once; only the selected one is left
-        visible. Switching then merely toggles visibility -- client-side via
-        the select's JS callback -- doing no build or mount/unmount work.
-        """
-        try:
-            selected = self._select.value
-            for label, viewer in self._viewers.items():
-                viewer._ensure_built()
-                viewer._container.visible = label == selected
-            # The client-side switch (see ``__init__``). Registered here, just
-            # before the mount below, and not earlier: Panel resolves the
-            # callback's container references to their front-end models when
-            # it processes the (re-)rendered tree, and skips a callback it has
-            # already attached -- so registering before the containers exist
-            # in that tree would permanently bake in unresolved references.
-            # The mount right after this triggers the processing pass that
-            # attaches the callback with every container resolvable.
-            _link_switch_visibility(
-                self._select,
-                "value",
-                {label: viewer._container for label, viewer in self._viewers.items()},
-            )
-            # Mount all viewers at once; only the selected one is shown.
-            self._viewer_container.objects = list(self._viewers.values())
-        finally:
-            self._container.loading = False
+        # The client-side switch (see ``__init__``). Registered here, just
+        # before the mount below, and not earlier: Panel resolves the callback's
+        # container references to their front-end models when it processes the
+        # rendered tree. The mount right after this triggers that processing.
+        _link_switch_visibility(
+            self._select,
+            "value",
+            {label: viewer._container for label, viewer in self._viewers.items()},
+        )
+        # Mount all viewers at once; only the selected one is shown.
+        self._viewer_container.objects = list(self._viewers.values())
 
     def __panel__(self) -> pn.viewable.Viewable:
         """Return the Panel object used to render this viewer.
@@ -2026,6 +1983,4 @@ class OutputsViewer(Viewer):
             The renderable Panel layout: a model selector above the
             :class:`OutputViewer` for the currently selected output.
         """
-        # The stable container built in ``__init__`` (select + viewer), whose
-        # loading spinner covers both during the one-time initial build.
-        return self._container
+        return self._gate

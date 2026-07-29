@@ -3,14 +3,13 @@
 
 from __future__ import annotations
 
-import asyncio
 import gc
 import json
 import sys
-from collections.abc import Callable
 from typing import TYPE_CHECKING, Any
 
 import torch
+from panel.custom import Child, JSComponent
 from transformers.tokenization_utils_base import PreTrainedTokenizerBase
 
 if TYPE_CHECKING:
@@ -95,56 +94,79 @@ def _in_colab() -> bool:
     return "google.colab" in sys.modules
 
 
-def _defer(callback: Callable[[], None]) -> None:
-    """Run a callback on the next event-loop iteration, after the current render.
+# This class deliberately has no leading underscore. ``JSComponent`` derives
+# the name of its dynamic Bokeh DataModel from the Python class name, and Bokeh
+# excludes underscore-prefixed model classes from its resolver. UI modules
+# import it under the private alias ``_LoadingGate`` instead.
+class LoadingGate(JSComponent):
+    """Block a complete viewer until its frontend view tree is ready.
 
-    A viewer's UI is built by a callback deferred through this helper rather
-    than eagerly in ``__init__``. That lets the viewer's empty ``loading``
-    container render *first* -- so the browser shows a blocking spinner -- and
-    the (slower) UI be built and mounted only afterwards. Without it the
-    browser receives a fully built tree straight away and mounts it
-    incrementally with no spinner, leaving the user watching a half-assembled
-    view with no indication that anything is still loading.
+    The wrapped UI is built fully in Python and serialized with this component,
+    so saved notebook output contains all of its data. In the browser the child
+    is made ``inert`` immediately and covered by a spinner. After Panel has
+    rendered the complete descendant tree, the ``after_layout`` lifecycle hook
+    observes the root view's accumulated ``ready`` promise; when it resolves,
+    the overlay is removed and interaction is restored.
 
-    The callback is scheduled on the running :mod:`asyncio` event loop (in a
-    notebook, the kernel's loop) via :meth:`loop.call_soon`. It is scheduled as
-    a plain synchronous callback, not a coroutine wrapped in a task, so nothing
-    can be garbage-collected while pending (scheduling this work as a coroutine
-    previously produced a "Task was destroyed but it is pending!" warning).
-    Outside a running loop (e.g. a plain script) there is no separate render
-    step to defer past, so the callback is simply run inline.
-
-    **Google Colab is a deliberate exception and runs the callback inline.**
-    Deferring depends on the mutations the callback performs (mounting the
-    built UI and clearing the ``loading`` flag) being *pushed* from the kernel
-    to the browser over Bokeh's comm channel, *after* the initial
-    ``_repr_mimebundle_`` output has rendered. Classic Jupyter and JupyterLab
-    deliver such server-initiated updates reliably, but Colab does not: it
-    renders the initial MIME bundle (the empty, blocked spinner) yet never
-    applies the later model updates for an embedded Panel document, so a
-    deferred build's ``loading = False`` and its mounted content never arrive
-    and the spinner spins forever. Running inline instead bakes the finished
-    UI -- content mounted, spinner already cleared -- straight into the initial
-    bundle that Colab *does* render. The spinner-first effect is forgone there
-    (there is no reliable push to reveal the result with), but the viewer
-    actually completes, which matters far more.
-
-    Args:
-        callback: A zero-argument, non-coroutine function to run.
+    This uses Panel's frontend readiness lifecycle directly. It requires no
+    kernel-side update after display, so it works the same way in live Jupyter,
+    Colab, and saved notebook output opened without executing the cell.
     """
-    # Colab cannot receive the post-render push a deferred build relies on, so
-    # build inline and let the finished UI go out with the initial render.
-    if _in_colab():
-        callback()
-        return
 
-    try:
-        loop = asyncio.get_running_loop()
-    except RuntimeError:
-        callback()
-        return
+    child = Child()
 
-    loop.call_soon(callback)
+    sizing_mode = "stretch_width"
+    min_height = _VIEWER_HEIGHT
+
+    _esm = """
+    export function render({model, view}) {
+      const content = model.get_child("child")
+      content.inert = true
+      content.setAttribute("aria-busy", "true")
+      content.style.width = "100%"
+
+      const spinner = document.createElement("div")
+      spinner.setAttribute("role", "status")
+      spinner.setAttribute("aria-label", "Loading")
+      spinner.style.cssText = `
+        width: 42px; height: 42px; box-sizing: border-box;
+        border: 4px solid rgba(128, 128, 128, 0.35);
+        border-top-color: var(--mui-palette-primary-main, #1976d2);
+        border-radius: 50%; animation: lophius-spin 0.8s linear infinite;
+      `
+
+      const style = document.createElement("style")
+      style.textContent = "@keyframes lophius-spin { to { transform: rotate(360deg); } }"
+
+      const blocker = document.createElement("div")
+      blocker.append(style, spinner)
+      blocker.style.cssText = `
+        position: absolute; inset: 0; z-index: 1000;
+        display: grid; place-items: center;
+        background: rgba(128, 128, 128, 0.18);
+        cursor: wait;
+      `
+
+      const gate = document.createElement("div")
+      gate.style.cssText = "position: relative; width: 100%;"
+      if (model.min_height != null) {
+        gate.style.minHeight = `${model.min_height}px`
+      }
+      gate.append(content, blocker)
+
+      let observing = false
+      model.on("after_layout", () => {
+        if (observing) { return }
+        observing = true
+        view.root.ready.then(() => {
+          content.inert = false
+          content.removeAttribute("aria-busy")
+          blocker.remove()
+        })
+      })
+      return gate
+    }
+    """
 
 
 def _link_switch_visibility(

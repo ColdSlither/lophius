@@ -10,7 +10,8 @@ import panel as pn
 from panel.viewable import Viewer
 
 from .prompts import Prompts
-from .shared import _VIEWER_HEIGHT, _defer
+from .shared import _VIEWER_HEIGHT
+from .shared import LoadingGate as _LoadingGate
 
 
 class PromptsViewer(Viewer):
@@ -38,37 +39,24 @@ class PromptsViewer(Viewer):
         self.prompts = prompts
         super().__init__(**params)
 
-        # Stable top-level container returned by ``__panel__``. Its ``loading``
-        # flag blocks interaction (with a spinner overlay) while the UI is
-        # built, since rendering a large prompt table can take long enough to
-        # otherwise let the user interact with a half-rendered state. Its
-        # height is pinned so it doesn't collapse and re-expand, and its top
-        # padding matches the ``ModelViewer`` tabs' so the contents don't
-        # squash against the top edge.
-        #
-        # It starts out empty and loading; ``_build_content`` fills it in once
-        # built. The build is deferred (see ``_defer``) so this empty, blocked
-        # spinner renders first and the finished table appears only once built.
+        # Build the complete UI before it is serialized, so saved notebook
+        # output contains the table and its data. A frontend readiness gate
+        # blocks interaction while Panel and Tabulator mount it in the browser.
         self._container = pn.Column(
+            *self._build_content(),
             margin=(10, 0, 0, 0),
             height=_VIEWER_HEIGHT,
             scroll=True,
             sizing_mode="stretch_width",
-            loading=True,
         )
-
-        _defer(self._build_content)
+        self._gate = _LoadingGate(child=self._container)
 
     def __repr__(self) -> str:
         """Return a concise representation showing the wrapped prompts."""
         return f"{type(self).__name__}({self.prompts!r})"
 
-    def _build_content(self) -> None:
-        """Build the prompts table (and optional heading) and mount it.
-
-        Deferred past the initial render by ``__init__`` so the empty, loading
-        container is shown first; clears the loading state once mounted.
-        """
+    def _build_content(self) -> list[pn.viewable.Viewable]:
+        """Build and return the prompts table and optional heading."""
         # Omit the heading entirely when there is no source, rather than
         # leaving an empty placeholder.
         heading = self._build_heading()
@@ -77,8 +65,7 @@ class PromptsViewer(Viewer):
             if heading is not None
             else [self._build_table()]
         )
-        self._container.objects = objects
-        self._container.loading = False
+        return objects
 
     def _build_heading(self) -> pn.viewable.Viewable | None:
         """Build the source heading shown above the table.
@@ -217,5 +204,4 @@ class PromptsViewer(Viewer):
             The renderable Panel layout: the editable prompts table, preceded by
             the source heading when the prompts have a source.
         """
-        # The stable container populated in ``__init__``.
-        return self._container
+        return self._gate
