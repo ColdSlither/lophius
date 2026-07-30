@@ -21,6 +21,13 @@
 }
 
 /*
+ * Hide the anchor icon shown when hovering over model/dataset names.
+ */
+a.header-anchor {
+    display: none !important;
+}
+
+/*
  * Allow the tree to occupy the full width of the container.
  */
 .MuiRichTreeView-root {
@@ -128,6 +135,13 @@
 
 .MuiTouchRipple-root {
     display: none !important;
+}
+
+/*
+ * Reduce the height of tabs.
+ */
+.MuiTab-root {
+    min-height: 60px !important;
 }
 
 /*

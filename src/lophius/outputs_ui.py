@@ -26,13 +26,15 @@ from .shared import (
     _MATERIAL_COLORS,
     _SEED,
     _TOKEN_COLUMN_STYLESHEET,
-    _VIEWER_HEIGHT,
     _in_colab,
-    _link_switch_visibility,
+    _link_switch_stack,
     _token_text,
 )
 from .shared import (
     LoadingGate as _LoadingGate,
+)
+from .shared import (
+    StableStack as _StableStack,
 )
 
 # The four tabs, in display order. Each entry is the tab's label, its Material
@@ -522,11 +524,7 @@ class OutputViewer(Viewer):
         # Stable content container. Its ``loading`` flag remains available for
         # later kernel-backed signal capture. Initial frontend mounting is
         # handled separately by the readiness gate below.
-        self._container = pn.Column(
-            height=_VIEWER_HEIGHT,
-            scroll=True,
-            sizing_mode="stretch_width",
-        )
+        self._container = pn.Column(sizing_mode="stretch_width")
 
         self._gate = None
         if standalone:
@@ -550,7 +548,7 @@ class OutputViewer(Viewer):
         # Each tab is a stable wrapper column whose single child is the built
         # tab content. Keeping the wrappers stable lets a tab be rebuilt after a
         # signal is captured by swapping the wrapper's child (see
-        # ``_rebuild_tabs``) without re-rendering the whole viewer. ``TabMenu``
+        # ``_rebuild_tab``) without re-rendering the whole viewer. ``TabMenu``
         # is a navigation widget that only reports the active index, so the
         # matching wrapper is shown separately (below).
         self._tabs = [
@@ -573,11 +571,13 @@ class OutputViewer(Viewer):
             sizing_mode="stretch_width",
         )
 
-        # Every tab's content is mounted at once; only the active tab is left
-        # visible.
-        active = self._menu.active or 0
-        for index, tab in enumerate(self._tabs):
-            tab.visible = index == active
+        # Every tab remains in one overlapping CSS grid cell, so the stack
+        # takes the intrinsic height of the tallest tab. Inactive tabs are
+        # hidden and inert but still contribute to that stable height.
+        self._stack = _StableStack(
+            children=self._tabs,
+            active=self._menu.active or 0,
+        )
 
         # The switch happens *client-side*: a JS callback on the menu's
         # active index flips the wrappers' visibility directly in the
@@ -585,28 +585,35 @@ class OutputViewer(Viewer):
         # regardless of whether (or when) the click reaches the kernel over
         # the notebook's unreliable comm channel. The browser is the *sole*
         # writer of this state: any kernel-side write would race the browser
-        # and echo stale state (see ``_link_switch_visibility``). In
+        # and echo stale state (see ``_link_switch_stack``). In
         # particular, there is deliberately *no* Python watcher mirroring the
         # switch.
-        _link_switch_visibility(
+        _link_switch_stack(
             self._menu,
             "active",
-            {index: tab for index, tab in enumerate(self._tabs)},
+            list(range(len(self._tabs))),
+            self._stack,
         )
 
-        self._container.objects = [self._menu, *self._tabs]
+        self._container.objects = [self._menu, self._stack]
 
-    def _rebuild_tabs(self) -> None:
-        """Rebuild every tab's content from the current output.
+    def _rebuild_tab(self, signal: str) -> None:
+        """Rebuild the tab for a newly captured signal.
 
-        Called after a signal is captured (which mutates the output in place):
-        rebuilding all tabs keeps the display consistent, in particular swapping
-        the just-captured tab's placeholder for its real content. The loading
-        overlay is managed by the (async) caller so it stays up across both the
-        capture and this rebuild.
+        Capturing one signal changes only its corresponding tab, so the other
+        tabs are deliberately preserved. Besides retaining their UI state, this
+        avoids constructing layout-sensitive components such as the Responses
+        Tabulator while their tab wrappers are hidden, when they have no usable
+        width from which to calculate their columns.
+
+        Args:
+            signal: The captured signal whose tab should be rebuilt.
         """
-        for tab, (_label, _icon, signal) in zip(self._tabs, _TABS):
-            tab.objects = [self._build_tab(signal)]
+        for index, (_label, _icon, tab_signal) in enumerate(_TABS):
+            if tab_signal == signal:
+                self._tabs[index].objects = [self._build_tab(signal)]
+                return
+        raise ValueError(f"Unknown output signal: {signal!r}")
 
     def _build_tab(self, signal: str | None) -> pn.viewable.Viewable:
         """Build one tab's content.
@@ -1093,6 +1100,7 @@ class OutputViewer(Viewer):
             dims_group,
             flex_wrap="wrap",
             justify_content="space-between",
+            margin=(0, 0, 10, 0),
             sizing_mode="stretch_width",
         )
 
@@ -1484,7 +1492,7 @@ class OutputViewer(Viewer):
             options={label: index for index, label in enumerate(labels)},
             value=0,
             searchable=True,
-            margin=(5, 10),
+            margin=(5, 10, 20, 10),
             sizing_mode="stretch_width",
         )
 
@@ -1819,7 +1827,7 @@ class OutputViewer(Viewer):
             # cannot perform anyway; the UI simply blocks until the rebuilt
             # tabs appear.
             self.output._capture_signal(signal)
-            self._rebuild_tabs()
+            self._rebuild_tab(signal)
 
         async def _capture(event: Any) -> None:
             # A coroutine so the loading states set below are flushed to the
@@ -1833,7 +1841,7 @@ class OutputViewer(Viewer):
             await asyncio.sleep(0)
             try:
                 self.output._capture_signal(signal)
-                self._rebuild_tabs()
+                self._rebuild_tab(signal)
             finally:
                 button.loading = False
                 self._container.loading = False
@@ -1913,21 +1921,15 @@ class OutputsViewer(Viewer):
             self._viewers[label] = OutputViewer(output, standalone=False)
 
         # A stable wrapper column that mounts every ``OutputViewer`` at once
-        # (see ``_build_all``); only the selected one is left visible.
-        # Switching the select just toggles which is visible (client-side, see
-        # ``_build_all``). ``min_height`` matches the inner ``OutputViewer``
-        # container's pinned height so the wrapper reserves the viewer's space
-        # while its complete frontend tree is mounting.
-        self._viewer_container = pn.Column(
-            min_height=_VIEWER_HEIGHT,
-            sizing_mode="stretch_width",
-        )
+        # (see ``_build_all``); they overlap in a stable stack sized by the
+        # tallest viewer, and the select switches which one is visible.
+        self._viewer_container = pn.Column(sizing_mode="stretch_width")
 
         self._select = pmui.Select(
             options=list(self._viewers),
             value=next(iter(self._viewers)),
             label="Model",
-            margin=(5, 10),
+            margin=(15, 10, 5, 10),
             sizing_mode="stretch_width",
         )
         # The switch happens client-side: a JS callback on the select
@@ -1937,7 +1939,7 @@ class OutputsViewer(Viewer):
         # when) the change event reaches the kernel over the notebook's
         # unreliable comm channel. The browser is the *sole* writer of these
         # visibilities; there is deliberately no Python watcher mirroring the
-        # switch (see ``_link_switch_visibility``).
+        # switch (see ``_link_switch_stack``).
 
         # The overall content container (select + every pre-built viewer).
         # ``_LoadingGate`` below covers it during initial frontend mounting;
@@ -1960,21 +1962,25 @@ class OutputsViewer(Viewer):
     def _build_all(self) -> None:
         """Build and mount every inner viewer; show the initially selected one."""
         selected = self._select.value
-        for label, viewer in self._viewers.items():
+        for viewer in self._viewers.values():
             viewer._ensure_built()
-            viewer._container.visible = label == selected
 
+        stack = _StableStack(
+            children=[viewer._container for viewer in self._viewers.values()],
+            active=list(self._viewers).index(selected),
+        )
         # The client-side switch (see ``__init__``). Registered here, just
         # before the mount below, and not earlier: Panel resolves the callback's
         # container references to their front-end models when it processes the
         # rendered tree. The mount right after this triggers that processing.
-        _link_switch_visibility(
+        _link_switch_stack(
             self._select,
             "value",
-            {label: viewer._container for label, viewer in self._viewers.items()},
+            list(self._viewers),
+            stack,
         )
-        # Mount all viewers at once; only the selected one is shown.
-        self._viewer_container.objects = list(self._viewers.values())
+        # Mount all viewers in one stable, tallest-child-sized stack.
+        self._viewer_container.objects = [stack]
 
     def __panel__(self) -> pn.viewable.Viewable:
         """Return the Panel object used to render this viewer.

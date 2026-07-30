@@ -32,13 +32,15 @@ from .models import _ATTENTION_NAME_HINTS, _NORM_NAME_HINTS, Model, Models
 from .shared import (
     _MATERIAL_COLORS,
     _TOKEN_COLUMN_STYLESHEET,
-    _VIEWER_HEIGHT,
     _in_colab,
-    _link_switch_visibility,
+    _link_switch_stack,
     _token_text,
 )
 from .shared import (
     LoadingGate as _LoadingGate,
+)
+from .shared import (
+    StableStack as _StableStack,
 )
 
 # Substrings used to heuristically classify modules by their role in the UI.
@@ -124,10 +126,9 @@ _MODULE_ROLES: tuple[tuple[str, tuple[str, ...], str, str], ...] = (
     ("audio", _AUDIO_NAME_HINTS, "graphic_eq", "purple"),
 )
 
-# Category, icon, and color used for modules that don't match any known role.
-_DEFAULT_ROLE_CATEGORY = "other"
+# Icon used for modules that don't match any known role. Such modules are not
+# assigned a color hook, so the tree's standard icon and text color is retained.
 _DEFAULT_ROLE_ICON = "widgets"
-_DEFAULT_ROLE_COLOR = "brown"
 
 
 def _module_role_icon(cls: type) -> str:
@@ -150,25 +151,26 @@ def _module_role_icon(cls: type) -> str:
     return _DEFAULT_ROLE_ICON
 
 
-def _module_role_category(cls: type) -> str:
+def _module_role_category(cls: type) -> str | None:
     """Return the role category identifier for a module class.
 
     The category is inferred from the same priority-ordered heuristics as
     :func:`_module_role_icon`, and is used to color-code the module's node in
     the Architecture tab (see :func:`_module_color_css`). Modules that don't
-    match any known role fall back to :data:`_DEFAULT_ROLE_CATEGORY`.
+    match any known role return ``None`` and retain the tree's standard color.
 
     Args:
         cls: The module class to classify.
 
     Returns:
-        A role category identifier (e.g. ``"attention"`` or ``"norm"``).
+        A role category identifier (e.g. ``"attention"`` or ``"norm"``), or
+        ``None`` when the module has no recognized role.
     """
     lowered = cls.__name__.lower()
     for category, hints, _icon, _color in _MODULE_ROLES:
         if any(hint in lowered for hint in hints):
             return category
-    return _DEFAULT_ROLE_CATEGORY
+    return None
 
 
 # A module's structural signature: its class name, its one-line ``extra_repr``
@@ -435,16 +437,17 @@ def _format_count(value: int) -> str:
 _MODULE_COLOR_PREFIX = "module-"
 
 
-def _module_color_value(category: str) -> str:
+def _module_color_value(category: str | None) -> str | None:
     """Return the tree-item ``color`` value used to color-code a category.
 
     Args:
         category: A module role category (see :func:`_module_role_category`).
 
     Returns:
-        The (prefixed) value to assign to the tree item's ``color`` attribute.
+        The prefixed value to assign to the tree item's ``color`` attribute, or
+        ``None`` to leave the default tree color untouched.
     """
-    return f"{_MODULE_COLOR_PREFIX}{category}"
+    return f"{_MODULE_COLOR_PREFIX}{category}" if category is not None else None
 
 
 def _module_color_css() -> str:
@@ -467,12 +470,11 @@ def _module_color_css() -> str:
     Returns:
         A CSS string with one color rule per module role category.
     """
-    # Pair every role category with its palette color, including the fallback
-    # used for modules that match no known role.
+    # Pair every recognized role category with its palette color. Unrecognized
+    # modules receive no hook and therefore need no generated rule.
     category_colors = [
         (category, color) for category, _hints, _icon, color in _MODULE_ROLES
     ]
-    category_colors.append((_DEFAULT_ROLE_CATEGORY, _DEFAULT_ROLE_COLOR))
 
     rules: list[str] = []
     for category, color_key in category_colors:
@@ -668,11 +670,7 @@ class ModelViewer(Viewer):
         # Stable content container. Its ``loading`` flag remains available for
         # later kernel-backed operations such as model reloads. Initial frontend
         # mounting is handled separately by ``_LoadingGate`` below.
-        self._container = pn.Column(
-            height=_VIEWER_HEIGHT,
-            scroll=True,
-            sizing_mode="stretch_width",
-        )
+        self._container = pn.Column(sizing_mode="stretch_width")
 
         self._gate = None
         if standalone:
@@ -738,11 +736,13 @@ class ModelViewer(Viewer):
             sizing_mode="stretch_width",
         )
 
-        # Every tab's content is mounted at once; only the active tab is left
-        # visible.
-        active = self._menu.active or 0
-        for index, tab in enumerate(self._tabs):
-            tab.visible = index == active
+        # Every tab remains in one overlapping CSS grid cell, so the stack
+        # takes the intrinsic height of the tallest tab. Inactive tabs are
+        # hidden and inert but still contribute to that stable height.
+        self._stack = _StableStack(
+            children=self._tabs,
+            active=self._menu.active or 0,
+        )
 
         # The switch happens *client-side*: a JS callback on the menu's
         # active index flips the wrappers' visibility directly in the
@@ -750,18 +750,19 @@ class ModelViewer(Viewer):
         # regardless of whether (or when) the click reaches the kernel over
         # the notebook's unreliable comm channel. The browser is the *sole*
         # writer of this state: any kernel-side write would race the browser
-        # and echo stale state (see ``_link_switch_visibility``). In
+        # and echo stale state (see ``_link_switch_stack``). In
         # particular, there is deliberately *no* Python watcher mirroring the
         # switch.
-        _link_switch_visibility(
+        _link_switch_stack(
             self._menu,
             "active",
-            {index: tab for index, tab in enumerate(self._tabs)},
+            list(range(len(self._tabs))),
+            self._stack,
         )
 
-        # Mount the fully built UI; the surrounding readiness gate owns the
-        # initial frontend loading overlay.
-        self._container.objects = [self._menu, *self._tabs]
+        # Mount the menu and stable stack. The surrounding readiness gate owns
+        # the initial frontend loading overlay.
+        self._container.objects = [self._menu, self._stack]
 
     def _rebuild_dynamic_tabs(self) -> None:
         """Rebuild the tabs whose content reflects the (reloaded) model.
@@ -877,7 +878,7 @@ class ModelViewer(Viewer):
             ],
             title="Statistics",
             collapsible=False,
-            margin=(5, 10),
+            margin=(5, 10, 10, 10),
             sizing_mode="stretch_width",
         )
 
@@ -1502,19 +1503,16 @@ class ModelViewer(Viewer):
             "id": qualified_name or "<root>",
             "label": label,
             "icon": _module_role_icon(module_class),
-            # Color-code the node by its role. ``pmui.Tree`` has no official
-            # per-node color support, so this abuses the ``color`` attribute:
-            # it is reflected to a ``data-color`` HTML attribute (normally used
-            # to tint the selection state from a fixed palette), and passing a
-            # non-palette ``module-<category>`` value turns it into a per-role
-            # styling hook that carries no built-in appearance of its own.
-            # ``_module_color_css`` (generated in ``init``) then colors the
-            # icon and label from it. Nodes are also made non-selectable: the
-            # tree is used purely for display here, and a non-palette color
-            # would otherwise break the selection highlight.
-            "color": _module_color_value(_module_role_category(module_class)),
             "selectable": False,
         }
+
+        # Color-code recognized roles. ``pmui.Tree`` has no official per-node
+        # color support, so this abuses the ``color`` attribute as a CSS hook;
+        # see ``_module_color_css``. For an unrecognized role the attribute is
+        # omitted entirely, retaining the tree's standard icon and text color.
+        color = _module_color_value(_module_role_category(module_class))
+        if color is not None:
+            item["color"] = color
 
         # Show the module's one-line description as secondary text.
         extra = ""
@@ -1640,21 +1638,15 @@ class ModelsViewer(Viewer):
             self._viewers[label] = ModelViewer(model, standalone=False)
 
         # A stable wrapper column that mounts every ``ModelViewer`` at once
-        # (see ``_build_all``); only the selected one is left visible.
-        # Switching the select just toggles which is visible (client-side, see
-        # ``_build_all``). ``min_height`` matches the inner ``ModelViewer``
-        # container's pinned height so the wrapper reserves the viewer's space
-        # while its complete frontend tree is mounting.
-        self._viewer_container = pn.Column(
-            min_height=_VIEWER_HEIGHT,
-            sizing_mode="stretch_width",
-        )
+        # (see ``_build_all``); they overlap in a stable stack sized by the
+        # tallest viewer, and the select switches which one is visible.
+        self._viewer_container = pn.Column(sizing_mode="stretch_width")
 
         self._select = pmui.Select(
             options=list(self._viewers),
             value=next(iter(self._viewers)),
             label="Model",
-            margin=(5, 10),
+            margin=(15, 10, 5, 10),
             sizing_mode="stretch_width",
         )
         # The switch happens client-side: a JS callback on the select
@@ -1664,7 +1656,7 @@ class ModelsViewer(Viewer):
         # when) the change event reaches the kernel over the notebook's
         # unreliable comm channel. The browser is the *sole* writer of these
         # visibilities; there is deliberately no Python watcher mirroring the
-        # switch (see ``_link_switch_visibility``).
+        # switch (see ``_link_switch_stack``).
 
         # The overall content container (select + every pre-built viewer).
         # ``_LoadingGate`` below covers it during initial frontend mounting;
@@ -1687,21 +1679,25 @@ class ModelsViewer(Viewer):
     def _build_all(self) -> None:
         """Build and mount every inner viewer; show the initially selected one."""
         selected = self._select.value
-        for label, viewer in self._viewers.items():
+        for viewer in self._viewers.values():
             viewer._ensure_built()
-            viewer._container.visible = label == selected
 
+        stack = _StableStack(
+            children=[viewer._container for viewer in self._viewers.values()],
+            active=list(self._viewers).index(selected),
+        )
         # The client-side switch (see ``__init__``). Registered here, just
         # before the mount below, and not earlier: Panel resolves the callback's
         # container references to their front-end models when it processes the
         # rendered tree. The mount right after this triggers that processing.
-        _link_switch_visibility(
+        _link_switch_stack(
             self._select,
             "value",
-            {label: viewer._container for label, viewer in self._viewers.items()},
+            list(self._viewers),
+            stack,
         )
-        # Mount all viewers at once; only the selected one is shown.
-        self._viewer_container.objects = list(self._viewers.values())
+        # Mount all viewers in one stable, tallest-child-sized stack.
+        self._viewer_container.objects = [stack]
 
     def __panel__(self) -> pn.viewable.Viewable:
         """Return the Panel object used to render this viewer.

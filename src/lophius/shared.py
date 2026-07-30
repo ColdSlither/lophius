@@ -8,19 +8,17 @@ import json
 import sys
 from typing import TYPE_CHECKING, Any
 
+import param
 import torch
-from panel.custom import Child, JSComponent
+from panel.custom import Child, Children, JSComponent
 from transformers.tokenization_utils_base import PreTrainedTokenizerBase
 
 if TYPE_CHECKING:
     # Imported for annotations only; the UI modules that call these helpers
     # import Panel themselves.
-    import panel as pn
     from panel.reactive import Reactive
 
-# A selection of Material design primary (500) colors, used throughout the UI to
-# give distinct elements their own recognizable hue (e.g. each headline
-# statistic in a model view, and each model in a multi-model chat).
+# Material design primary (500) colors.
 _MATERIAL_COLORS: dict[str, str] = {
     "red": "#f44336",
     "pink": "#e91e63",
@@ -33,11 +31,13 @@ _MATERIAL_COLORS: dict[str, str] = {
     "teal": "#009688",
     "green": "#4caf50",
     "light_green": "#8bc34a",
-    "lime": "#afb42b",
+    "lime": "#cddc39",
+    "yellow": "#ffeb3b",
     "amber": "#ffc107",
     "orange": "#ff9800",
     "deep_orange": "#ff5722",
     "brown": "#795548",
+    "grey": "#9e9e9e",
     "blue_grey": "#607d8b",
 }
 
@@ -76,13 +76,8 @@ def _token_text(tokenizer: PreTrainedTokenizerBase, token_id: int) -> str:
     return "".join(_WHITESPACE_GLYPHS.get(char, char) for char in text)
 
 
-# The overall pinned height (in pixels) of a top-level Lophius viewer. Shared by
-# every viewer (model, models, prompts, and chat) so they render at a
-# consistent height. It is pinned so a viewer doesn't collapse and re-expand as
-# its content changes; the value accommodates the tallest content (the 700px
-# editors/tables plus surrounding chrome), with shorter content leaving
-# whitespace below and vertical scrolling handling any overflow.
-_VIEWER_HEIGHT = 830
+# Chat is deliberately a bounded, internally scrolling workspace.
+_CHAT_HEIGHT = 830
 
 
 def _in_colab() -> bool:
@@ -116,7 +111,6 @@ class LoadingGate(JSComponent):
     child = Child()
 
     sizing_mode = "stretch_width"
-    min_height = _VIEWER_HEIGHT
 
     _esm = """
     export function render({model, view}) {
@@ -149,9 +143,6 @@ class LoadingGate(JSComponent):
 
       const gate = document.createElement("div")
       gate.style.cssText = "position: relative; width: 100%;"
-      if (model.min_height != null) {
-        gate.style.minHeight = `${model.min_height}px`
-      }
       gate.append(content, blocker)
 
       let observing = false
@@ -169,78 +160,78 @@ class LoadingGate(JSComponent):
     """
 
 
-def _link_switch_visibility(
+# As with ``LoadingGate``, the public-style class name is required for Panel's
+# dynamic Bokeh DataModel registration. Callers import it under a private alias.
+class StableStack(JSComponent):
+    """Overlap children while sizing to the tallest one.
+
+    Every child remains in CSS grid layout, so the browser derives a stable
+    intrinsic height from the tallest child. Inactive children remain in layout
+    but are visually suppressed and made inert.
+    """
+
+    children = Children()
+    active = param.Integer(default=0)
+
+    sizing_mode = "stretch_width"
+
+    _esm = """
+    export function render({model}) {
+      const children = model.get_child("children")
+      const stack = document.createElement("div")
+      // An implicit ``auto`` grid track uses the largest child's min-content
+      // width. Wide content such as an attention matrix would therefore widen
+      // the whole notebook output even while inactive. A zero-minimum track
+      // keeps the stack constrained to the available cell width; components
+      // that need horizontal scrolling retain it internally.
+      stack.style.cssText = `
+        display: grid; grid-template-columns: minmax(0, 1fr);
+        width: 100%; min-width: 0;
+      `
+
+      // Control visibility on wrappers owned by this component, not directly
+      // on the child roots: child views may rewrite their own inline styles as
+      // they finish rendering or recompute layout.
+      const wrappers = children.map((child) => {
+        const wrapper = document.createElement("div")
+        wrapper.style.cssText = `
+          grid-area: 1 / 1; width: 100%; min-width: 0; max-width: 100%;
+        `
+        wrapper.append(child)
+        stack.append(wrapper)
+        return wrapper
+      })
+
+      const update = () => {
+        wrappers.forEach((wrapper, index) => {
+          const active = index === model.active
+          wrapper.style.opacity = active ? "1" : "0"
+          wrapper.style.pointerEvents = active ? "auto" : "none"
+          wrapper.inert = !active
+        })
+      }
+      model.on("active", update)
+      update()
+      return stack
+    }
+    """
+
+
+def _link_switch_stack(
     widget: Reactive,
     parameter: str,
-    containers: dict[Any, pn.Column],
+    keys: list[Any],
+    stack: StableStack,
 ) -> None:
-    """Make a widget show one of several containers, entirely in the browser.
-
-    Attaches a JS callback to the widget that, whenever the named parameter
-    changes, sets each container's ``visible`` flag to whether its key is the
-    new value -- so the displayed container switches *client-side*, in the
-    same browser frame as the interaction. Used for the model/output selects
-    (``value`` holding an option label) and the viewer tab menus (``active``
-    holding a tab index).
-
-    The browser must be the *only* writer of these visibilities:
-
-    * It cannot be the kernel (via a Python watcher on the driving
-      parameter): in a notebook, widget events reach the kernel over a
-      Jupyter comm that gates its sends behind an acknowledgment handshake
-      and offers no delivery guarantee, so an event can be delayed
-      indefinitely (buffered while the kernel is busy and the acknowledgment
-      outstanding) or lost outright (sent while the comm is still being
-      established). A switch that round-trips through the kernel therefore
-      sometimes lands late or never, leaving the widget showing one choice
-      and the view another, with no error anywhere.
-    * Nor may the kernel write the visibilities *in addition* to this
-      callback: a Python watcher mirroring the switch necessarily processes
-      events from that same delayed queue, so under lag its (Python-
-      originated, hence pushed) writes echo stale state back to the browser,
-      briefly yanking the view to a previously selected choice.
-
-    No mirror is needed anyway: the callback's writes are ordinary syncable
-    property changes, which BokehJS reports back to the kernel like any
-    widget value, where they are applied to the kernel-side models as
-    frontend-originated changes (and, by Panel's design, never pushed back).
-    The kernel-side state thus tracks the browser on its own.
-
-    All containers must be pre-built and pre-mounted: visibility can only be
-    toggled on something that is already in the browser's tree, which is why
-    the viewers using this build and mount every switchable view up front.
-    (Keeping every view in the tree and toggling visibility is also what makes
-    switching *cheap*: layouts that instead mount only the active view --
-    e.g. ``panel_material_ui.Tabs``, whose React component renders only
-    ``objects[active]`` -- re-attach the view's whole widget tree on every
-    switch, which for heavy views takes seconds each time.)
-
-    Args:
-        widget: The widget whose parameter drives the switch.
-        parameter: The name of the driving parameter (e.g. ``"value"`` or
-            ``"active"``). Its possible values must be the keys of
-            ``containers``, and it must be a JSON-representable type (string,
-            int, ...) so the comparison below is faithful.
-        containers: A mapping from each parameter value to the container it
-            shows. On every change each container's visibility is set: the one
-            whose key matches the new value becomes visible, all others
-            invisible.
-    """
-    args = {
-        f"container{index}": container
-        for index, container in enumerate(containers.values())
-    }
-    # The keys are baked into the code as JSON (strings or ints, so this is
-    # faithful), and the containers are passed as args, which Panel resolves
-    # to the corresponding front-end models.
-    code = f"""
-    const keys = {json.dumps(list(containers))};
-    const containers = [{", ".join(args)}];
-    for (let i = 0; i < keys.length; i++) {{
-        containers[i].visible = (source[{json.dumps(parameter)}] === keys[i]);
-    }}
-    """
-    widget.jscallback(args=args, **{parameter: code})
+    """Make a widget select a child of a stable frontend stack."""
+    # ``StableStack.active`` is a JSComponent parameter, so Panel stores it on
+    # the component's linked ``data`` model rather than on the outer
+    # ``ReactiveESM`` model passed to a Bokeh ``CustomJS`` callback.
+    code = (
+        f"stack.data.active = "
+        f"{json.dumps(keys)}.indexOf(source[{json.dumps(parameter)}])"
+    )
+    widget.jscallback(args={"stack": stack}, **{parameter: code})
 
 
 def _is_oom_error(error: BaseException) -> bool:

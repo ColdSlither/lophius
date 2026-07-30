@@ -13,7 +13,7 @@ import panel_material_ui as pmui
 from panel.viewable import Viewer
 
 from .models import Model, Models
-from .shared import _MATERIAL_COLORS, _VIEWER_HEIGHT, _in_colab
+from .shared import _CHAT_HEIGHT, _MATERIAL_COLORS, _in_colab
 
 # The name shown for (and role serialized from) the human's messages.
 _HUMAN_USER = "User"
@@ -187,7 +187,7 @@ class _BaseChatViewer(Viewer):
                 "stylesheets": [".MuiAvatar-root { display: none !important; }"],
             },
             sizing_mode="stretch_width",
-            height=_VIEWER_HEIGHT,
+            height=_CHAT_HEIGHT,
         )
 
         # Right-align the user's own messages to set them apart from the
@@ -338,7 +338,7 @@ class _BaseChatViewer(Viewer):
             self._repetition_penalty_input,
             margin=(10, 15),
             width=_CONFIG_WIDTH,
-            height=_VIEWER_HEIGHT,
+            height=_CHAT_HEIGHT,
             scroll=True,
         )
 

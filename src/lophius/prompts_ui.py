@@ -10,7 +10,6 @@ import panel as pn
 from panel.viewable import Viewer
 
 from .prompts import Prompts
-from .shared import _VIEWER_HEIGHT
 from .shared import LoadingGate as _LoadingGate
 
 
@@ -45,8 +44,6 @@ class PromptsViewer(Viewer):
         self._container = pn.Column(
             *self._build_content(),
             margin=(10, 0, 0, 0),
-            height=_VIEWER_HEIGHT,
-            scroll=True,
             sizing_mode="stretch_width",
         )
         self._gate = _LoadingGate(child=self._container)
@@ -180,6 +177,7 @@ class PromptsViewer(Viewer):
             show_index=False,
             selectable=False,
             sortable=False,
+            margin=(5, 0),
             sizing_mode="stretch_width",
             height=700,
         )

@@ -5,7 +5,7 @@
 
 :host,
 :root {
-    color-scheme: dark;
+    color-scheme: dark !important;
 }
 
 .pnx-tabulator.tabulator .tabulator-tableholder .tabulator-table .tabulator-row.tabulator-selectable:hover {
