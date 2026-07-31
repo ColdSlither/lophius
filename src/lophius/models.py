@@ -366,7 +366,7 @@ class Model:
         self.tokenizer = tokenizer
         self._configure_tokenizer()
 
-    def stream_chat(
+    def _stream_chat(
         self,
         messages: list[dict[str, str]],
         system_prompt: str | None = None,
@@ -377,8 +377,7 @@ class Model:
 
         The conversation is formatted with the tokenizer's chat template and
         completed by the model, which continues as the assistant. The reply is
-        yielded as it is produced, so callers can display it as it streams rather
-        than waiting for it to complete.
+        yielded as it is produced, so callers can display it as it streams.
 
         Args:
             messages: The conversation so far, as a list of
@@ -599,11 +598,9 @@ class Model:
 
         Every prompt is wrapped as a single user turn, formatted with the chat
         template (optionally behind a shared `system_prompt`), and completed by
-        the model. Unlike [`stream_chat`][lophius.models.Model.stream_chat], this
-        runs to completion (no streaming) and returns a rich
-        [`Output`][lophius.outputs.Output] that pairs each prompt with its
-        completion and, when requested, the internal signals produced along the
-        way (logits, hidden states, and attentions).
+        the model. The result is a rich [`Output`][lophius.outputs.Output] that
+        pairs each prompt with its completion and, when requested, the internal
+        signals produced along the way (logits, hidden states, and attentions).
 
         Prompts may be given as a single string, a list of strings, a
         [`Prompts`][lophius.prompts.Prompts] (only its active prompts are used),
@@ -1006,7 +1003,7 @@ class Model:
         from .outputs import Generation, _TopLogitsCapturer
 
         # Going through the shared conversation builder prepends the system prompt
-        # exactly as in `stream_chat`. No context truncation is applied: a prompt
+        # exactly as in `_stream_chat`. No context truncation is applied: a prompt
         # is a single turn, so truncation could only discard the prompt itself.
         rendered = [
             self.tokenizer.apply_chat_template(

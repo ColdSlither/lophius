@@ -59,7 +59,7 @@ _DARK_CSS_PATH = Path(__file__).parent / "styles_dark.css"
 _JSONEDITOR_DARK_CSS_PATH = Path(__file__).parent / "jsoneditor_dark.css"
 
 
-def is_dark() -> bool:
+def _is_dark() -> bool:
     """Return whether the notebook frontend uses a dark theme.
 
     Returns:
@@ -138,7 +138,7 @@ def init() -> None:
         for logger_name in ("", "param"):
             logging.getLogger(logger_name).addFilter(comm_race_filter)
 
-    dark = is_dark()
+    dark = _is_dark()
 
     pn.extension(
         "ace",

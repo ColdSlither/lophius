@@ -358,8 +358,7 @@ class _BaseChatViewer(Viewer):
         neutral value leaves the corresponding default untouched.
 
         Returns:
-            The keyword arguments to forward as
-                [`stream_chat`][lophius.models.Model.stream_chat]'s
+            The keyword arguments to forward as the chat call's
                 `generation_kwargs`.
         """
         config: dict[str, Any] = {
@@ -391,8 +390,7 @@ class _BaseChatViewer(Viewer):
 
         Returns:
             The keyword arguments (system prompt, context cap, and generation
-                settings) shared by every reply, read fresh from the controls,
-                for [`stream_chat`][lophius.models.Model.stream_chat].
+                settings) shared by every reply, read fresh from the controls.
         """
         return {
             "system_prompt": self._system_prompt_input.value or None,
@@ -535,7 +533,7 @@ class ModelChatViewer(_BaseChatViewer):
         # each yield rather than appending, so the chunks are accumulated and the
         # full reply yielded each time.
         reply = ""
-        for chunk in self.model.stream_chat(messages, **self._chat_kwargs()):
+        for chunk in self.model._stream_chat(messages, **self._chat_kwargs()):
             reply += chunk
             yield reply
 
@@ -549,8 +547,8 @@ class ModelChatViewer(_BaseChatViewer):
 
         Colab's transport does not deliver the per-token updates a streaming
         callback produces, so this variant is wired as the callback there instead.
-        The reply is not streamed, but it is shown in full once generation
-        finishes. The signature and behavior otherwise mirror `_respond`.
+        It shows the reply in full once generation finishes. The signature and
+        behavior otherwise mirror `_respond`.
 
         Args:
             contents: The latest user message (unused; the full conversation is
@@ -570,7 +568,7 @@ class ModelChatViewer(_BaseChatViewer):
         # displays correctly there. This does freeze the UI for the duration of
         # generation, but that is acceptable in Colab (streaming is forgone
         # anyway) and is how a working Colab chat callback behaves.
-        return "".join(self.model.stream_chat(messages, **self._chat_kwargs()))
+        return "".join(self.model._stream_chat(messages, **self._chat_kwargs()))
 
 
 class ModelsChatViewer(_BaseChatViewer):
@@ -744,7 +742,7 @@ class ModelsChatViewer(_BaseChatViewer):
             replies: list[tuple[str, pmui.ChatMessage]] = []
             for index, model in selected_models:
                 label = self._labels[index]
-                reply = "".join(model.stream_chat(messages, **chat_kwargs))
+                reply = "".join(model._stream_chat(messages, **chat_kwargs))
                 # Send the message fully-formed (content, user, and per-model
                 # color class all at creation), rather than sending an empty
                 # message and mutating it, since post-send content/attribute
@@ -778,9 +776,9 @@ class ModelsChatViewer(_BaseChatViewer):
                 replies.append((label, message))
 
                 reply = ""
-                # `stream_chat` is a sync generator, so it is consumed off the
+                # `_stream_chat` is a sync generator, so it is consumed off the
                 # event loop to keep streaming from blocking the UI.
-                async for chunk in _aiter(model.stream_chat(messages, **chat_kwargs)):
+                async for chunk in _aiter(model._stream_chat(messages, **chat_kwargs)):
                     reply += chunk
                     message.object = reply
         finally:
@@ -939,10 +937,9 @@ def _serialize(instance: pmui.ChatInterface, **kwargs: Any) -> list[dict[str, st
 async def _aiter(iterator: Iterator[str]) -> Any:
     """Consume a blocking iterator off the event loop, yielding its items.
 
-    [`stream_chat`][lophius.models.Model.stream_chat] returns a synchronous
-    generator whose iteration blocks (each step waits on the model's next token).
-    Consuming it through this wrapper keeps the event loop (and hence the UI)
-    responsive while the model generates.
+    `Model._stream_chat` returns a synchronous generator whose iteration blocks
+    (each step waits on the model's next token). Consuming it through this wrapper
+    keeps the event loop (and hence the UI) responsive while the model generates.
 
     Args:
         iterator: The blocking iterator to consume.

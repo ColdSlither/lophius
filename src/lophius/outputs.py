@@ -688,8 +688,7 @@ class Outputs:
     the [`Output`][lophius.outputs.Output] of every model for the same prompts and
     settings so the per-model results can be viewed side by side.
 
-    Unlike [`Models`][lophius.models.Models], this performs no loading or
-    processing: it simply wraps an already-produced list of
+    It simply wraps an already-produced list of
     [`Output`][lophius.outputs.Output] objects.
 
     Attributes:
