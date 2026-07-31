@@ -23,6 +23,14 @@ search:
         font-weight: 700;
     }
 
+    .link-buttons {
+        font-size: 90%;
+    }
+
+    .link-buttons a {
+        margin-bottom: 0.5em;
+    }
+
     .features {
         display: flex;
         flex-wrap: wrap;
@@ -41,6 +49,12 @@ search:
     .features li {
         margin-bottom: 1em !important;
     }
+
+    @media screen and (max-width: 55em) {
+        #tagline-break {
+            display: none;
+        }
+    }
 </style>
 
 <div style="display: flex; flex-wrap: wrap; gap: 40px;" markdown>
@@ -49,18 +63,20 @@ search:
 <img src="images/logo.png" alt="Lophius logo" width="256" height="256" />
 
 </div>
-<div style="flex: 1 1 300px; font-size: 130%;" markdown>
+<div style="flex: 1 1 400px; font-size: 130%;" markdown>
 
 <div class="fake-h1">Go deep.</div>
 
 **Lophius is a workbench for language model research.**
 
-It gives you the convenience of GUIs when you want it,<br>
+It gives you the convenience of GUIs when you want it,<br id="tagline-break">
 and the raw power of Python when you need it.
 
+<div class="link-buttons" markdown>
 [:simple-github:{style="color: #181717"} &nbsp; GitHub](#){ .md-button }
 [:simple-huggingface:{style="color: #FFD21E"} &nbsp; Hugging Face](#){ .md-button }
 [:simple-discord:{style="color: #5865F2"} &nbsp; Discord](#){ .md-button }
+</div>
 
 </div>
 </div>
