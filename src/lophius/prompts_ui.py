@@ -1,6 +1,15 @@
 # SPDX-License-Identifier: AGPL-3.0-or-later
 # Copyright (C) 2026  Philipp Emanuel Weidmann <pew@worldwidemann.com> + contributors
 
+"""The interactive viewer for a collection of prompts.
+
+This module defines [`PromptsViewer`][lophius.prompts_ui.PromptsViewer], the
+viewer displayed when a [`Prompts`][lophius.prompts.Prompts] is shown in a
+notebook. It renders the prompts as an editable table in which each prompt's text
+and active flag can be changed, writing every edit back onto the underlying
+collection.
+"""
+
 from __future__ import annotations
 
 from typing import Any
@@ -14,13 +23,13 @@ from .shared import LoadingGate as _LoadingGate
 
 
 class PromptsViewer(Viewer):
-    """A Panel viewer that renders an editable table of a :class:`Prompts`.
+    """A Panel viewer that renders an editable table of prompts.
 
     The viewer shows a heading with the prompts' source (linking to the Hugging
-    Face Hub when the prompts were loaded from a dataset), above a
-    :class:`~panel.widgets.Tabulator` listing every prompt alongside an
-    ``active`` column whose checkbox toggles the prompt's active flag. Toggling
-    a checkbox writes the new flag back onto the underlying :class:`Prompts`.
+    Face Hub when the prompts were loaded from a dataset), above a table listing
+    every prompt alongside a checkbox that toggles the prompt's active flag. Both
+    the prompt text and the flag are editable, and every edit is written back onto
+    the underlying [`Prompts`][lophius.prompts.Prompts].
 
     Attributes:
         prompts: The prompts being displayed.
@@ -33,7 +42,8 @@ class PromptsViewer(Viewer):
 
         Args:
             prompts: The prompts to display.
-            **params: Additional parameters forwarded to the Panel ``Viewer``.
+            **params: Additional parameters forwarded to the Panel
+                [`Viewer`][panel.viewable.Viewer].
         """
         self.prompts = prompts
         super().__init__(**params)
@@ -53,7 +63,12 @@ class PromptsViewer(Viewer):
         return f"{type(self).__name__}({self.prompts!r})"
 
     def _build_content(self) -> list[pn.viewable.Viewable]:
-        """Build and return the prompts table and optional heading."""
+        """Build the prompts table and its optional heading.
+
+        Returns:
+            The table, preceded by the source heading when the prompts have a
+                source.
+        """
         # Omit the heading entirely when there is no source, rather than
         # leaving an empty placeholder.
         heading = self._build_heading()
@@ -67,14 +82,13 @@ class PromptsViewer(Viewer):
     def _build_heading(self) -> pn.viewable.Viewable | None:
         """Build the source heading shown above the table.
 
-        Mirrors the *Model* tab's heading: the prompts' source is shown as a
-        title, linking to the Hugging Face Hub when the prompts were loaded from
-        a dataset. Prompts constructed from an explicit list have no source, in
-        which case no heading is shown at all.
+        The prompts' source is shown as a title, linking to the Hugging Face Hub
+        when the prompts were loaded from a dataset. Prompts constructed from an
+        explicit list have no source, in which case no heading is shown at all.
 
         Returns:
-            A Panel object rendering the heading, or ``None`` if the prompts
-            have no source to display.
+            A Panel object rendering the heading, or `None` if the prompts have no
+                source to display.
         """
         prompts = self.prompts
 
@@ -102,10 +116,10 @@ class PromptsViewer(Viewer):
     def _build_table(self) -> pn.viewable.Viewable:
         """Build the editable table of prompts and their active flags.
 
-        The table renders one row per prompt, with a read-only ``prompt`` column
-        and an editable ``active`` column shown as a tick/cross checkbox.
-        Toggling a checkbox writes the new flag back onto the underlying
-        :class:`Prompts` via :meth:`Prompts.set_active`.
+        The table renders one row per prompt. Both the prompt text and its active
+        flag are editable, and each edit is written back onto the underlying
+        [`Prompts`][lophius.prompts.Prompts]. Each column carries a header filter
+        for quick lookup.
 
         Returns:
             A Panel layout containing the prompts table.
@@ -200,6 +214,6 @@ class PromptsViewer(Viewer):
 
         Returns:
             The renderable Panel layout: the editable prompts table, preceded by
-            the source heading when the prompts have a source.
+                the source heading when the prompts have a source.
         """
         return self._gate

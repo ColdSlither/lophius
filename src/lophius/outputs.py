@@ -1,6 +1,17 @@
 # SPDX-License-Identifier: AGPL-3.0-or-later
 # Copyright (C) 2026  Philipp Emanuel Weidmann <pew@worldwidemann.com> + contributors
 
+"""Generation results and the model internals captured along with them.
+
+This module defines the containers [`Model.generate`][lophius.models.Model.generate]
+returns: a [`Generation`][lophius.outputs.Generation] pairs one prompt with its
+completion and the internal signals (logits, hidden states, attentions) recorded
+while producing it, an [`Output`][lophius.outputs.Output] collects the generations
+of one model together with the settings they were produced with, and an
+[`Outputs`][lophius.outputs.Outputs] collects the outputs of several models for
+the same prompts.
+"""
+
 from __future__ import annotations
 
 from collections.abc import Iterable, Iterator
@@ -22,34 +33,30 @@ if TYPE_CHECKING:
 class _TopLogitsCapturer(LogitsProcessor):
     """A logits processor that captures per-step top-k logit data.
 
-    Injected at the *front* of the logits-processor chain during generation, so
-    it sees each step's **raw** logits (before any temperature/top-p/top-k
-    warping). For every step it records, for the whole batch, the top-``k``
-    token ids, their raw logits, and their full-vocabulary softmax
-    probabilities, plus the full-vocabulary entropy of the distribution -- then
-    returns the logits unchanged, so generation is entirely unaffected.
+    For every generation step it records, for the whole batch, the top-`k` token
+    ids, their **raw** logits (before any temperature/top-p/top-k warping), and
+    their full-vocabulary softmax probabilities, plus the full-vocabulary entropy
+    of the distribution. Generation itself is entirely unaffected.
 
-    Capturing here (rather than via ``generate``'s ``output_logits``) is what
-    makes storing logits cheap: ``output_logits`` would retain every step's full
-    ``(batch, vocab)`` tensor, whereas this keeps only the top ``k`` per step
-    and moves it straight to the CPU, so the vocabulary-sized tensors never
-    accumulate on the GPU. The probabilities are stored directly because they
-    cannot be recovered from truncated logits (the softmax normalizer needs the
-    whole vocabulary), and the entropy is computed over the full distribution
-    before truncation so it reflects the model's true uncertainty.
+    Only the top `k` tokens of each step are kept, and they are kept on the CPU,
+    so capturing logits stays cheap even over a long completion. The
+    probabilities are recorded directly because they cannot be recovered from
+    truncated logits, and the entropy is computed over the full distribution
+    before truncation, so it reflects the model's true uncertainty.
 
-    The chosen token is not known here (it is selected later, after the whole
-    processor chain), so it is captured only when it happens to fall within the
-    top ``k`` -- essentially always under greedy decoding.
+    The chosen token is not known at capture time, so it is included only when it
+    happens to fall within the top `k`, which is essentially always the case
+    under greedy decoding.
 
     Attributes:
-        top_token_ids: Per-step ids of the top-k tokens, each ``(batch, k)`` on
+        k: The number of highest-logit tokens kept per step.
+        top_token_ids: Per-step ids of the top-k tokens, each `(batch, k)` on
             the CPU.
-        top_logits: Per-step raw logits of those tokens, each ``(batch, k)`` on
+        top_logits: Per-step raw logits of those tokens, each `(batch, k)` on
             the CPU.
-        top_probs: Per-step probabilities of those tokens, each ``(batch, k)``
+        top_probs: Per-step probabilities of those tokens, each `(batch, k)`
             on the CPU.
-        entropy: Per-step full-vocabulary entropy, each ``(batch,)`` on the CPU.
+        entropy: Per-step full-vocabulary entropy, each `(batch,)` on the CPU.
     """
 
     def __init__(self, k: int) -> None:
@@ -75,10 +82,10 @@ class _TopLogitsCapturer(LogitsProcessor):
 
         Args:
             input_ids: The sequences so far (unused).
-            scores: The raw logits for this step, of shape ``(batch, vocab)``.
+            scores: The raw logits for this step, of shape `(batch, vocab)`.
 
         Returns:
-            ``scores`` unchanged.
+            `scores` unchanged.
         """
         # Cap k at the vocabulary size (tiny vocabularies, or an over-large k).
         k = min(self.k, scores.shape[-1])
@@ -112,65 +119,61 @@ class _TopLogitsCapturer(LogitsProcessor):
 class Generation:
     """The completion of a single prompt, with any captured internal signals.
 
-    A ``Generation`` is the per-prompt unit of an :class:`Output`: it pairs one
-    prompt with the text the model generated for it and, when the corresponding
-    capture was requested at generation time, the internal signals produced
-    along the way. Every stored tensor lives on the CPU and is detached from the
-    autograd graph, so a ``Generation`` outlives the (GPU) generation call and
+    A `Generation` is the per-prompt unit of an
+    [`Output`][lophius.outputs.Output]: it pairs one prompt with the text the
+    model generated for it and, when the corresponding capture was requested at
+    generation time, the internal signals produced along the way. Every stored
+    tensor lives on the CPU, so a `Generation` outlives the generation call and
     can be inspected freely.
 
     Attributes:
         group: The label of the prompt group this prompt belonged to. The empty
             string when no prompt groups were used.
         prompt_text: The original prompt text (before chat templating).
-        prompt_token_ids: The token ids of the templated prompt, with any
-            left-padding removed.
+        prompt_token_ids: The token ids of the templated prompt.
         prompt_token_strings: The individual token strings of the prompt, one
-            per id in :attr:`prompt_token_ids`.
+            per id in `prompt_token_ids`.
         generated_text: The generated tokens decoded to text, with special
             tokens (including the end-of-sequence token) removed.
         generated_token_ids: The token ids the model generated, up to and
-            including the first end-of-sequence token. Unlike
-            :attr:`generated_text`, the end-of-sequence token is *retained*
-            here, so the model's decision to stop is visible as an explicit
-            token (and its logits are kept).
+            including the first end-of-sequence token. Unlike `generated_text`,
+            the end-of-sequence token is *retained* here, so the model's decision
+            to stop is visible as an explicit token (and its logits are kept).
         generated_token_strings: The individual token strings of the generated
-            tokens, one per id in :attr:`generated_token_ids`.
+            tokens, one per id in `generated_token_ids`.
         top_token_ids: For each generated position, the ids of the tokens with
-            the highest logits, of shape ``(num_generated, k)``, or ``None`` if
+            the highest logits, of shape `(num_generated, k)`, or `None` if
             logits were not captured. The full vocabulary is truncated to the
-            top ``k`` at generation time to keep memory small (see
-            :meth:`Model.generate`'s ``top_logits``). The chosen token is only
-            present when it falls within the top ``k`` (essentially always under
-            greedy decoding); when it does not, it is simply absent.
-        top_logits: The raw logits of the tokens in :attr:`top_token_ids`, of
-            shape ``(num_generated, k)``, or ``None`` if not captured.
+            top `k` at generation time to keep memory small (see
+            [`Model.generate`][lophius.models.Model.generate]'s `top_logits`).
+            The chosen token is only present when it falls within the top `k`
+            (essentially always under greedy decoding); when it does not, it is
+            simply absent.
+        top_logits: The raw logits of the tokens in `top_token_ids`, of shape
+            `(num_generated, k)`, or `None` if not captured.
         top_probs: The full-vocabulary softmax probabilities of the tokens in
-            :attr:`top_token_ids`, of shape ``(num_generated, k)``, or ``None``
-            if not captured. Stored directly (rather than recovered from the
-            truncated logits, which is impossible without the full normalizer)
-            so the true probabilities are preserved.
+            `top_token_ids`, of shape `(num_generated, k)`, or `None` if not
+            captured. Recorded directly rather than derived from the truncated
+            logits, so the true probabilities are preserved.
         entropy: The full-vocabulary entropy (in nats) of each generated
-            position's probability distribution, of shape ``(num_generated,)``,
-            or ``None`` if not captured. Computed over the whole distribution
+            position's probability distribution, of shape `(num_generated,)`,
+            or `None` if not captured. Computed over the whole distribution
             before truncation, so it reflects the model's true uncertainty.
-        first_token_hidden_states: The hidden states of the last prompt
-            position -- the representation from which the first token was
-            generated -- across all layers, of shape ``(num_layers + 1,
-            hidden)`` (the extra layer is the embedding output), or ``None`` if
-            hidden states were not captured.
-        prompt_attentions: The prompt's self-attention weights from the prefill
-            step: a list with one entry per *attention* layer, each a tensor of
-            shape ``(num_heads, prompt_len, prompt_len)`` over the (unpadded)
-            prompt positions. Stored per-layer (not stacked) because layers may
-            differ in head count. Only attention-bearing layers appear, in
-            order; the corresponding true layer numbers are in
-            :attr:`attention_layer_indices`. ``None`` if attentions were not
-            captured.
+        first_token_hidden_states: The hidden states of the last prompt position
+            (the representation from which the first token was generated) across
+            all layers, of shape `(num_layers + 1, hidden)` (the extra layer is
+            the embedding output), or `None` if hidden states were not captured.
+        prompt_attentions: The prompt's self-attention weights: a list with one
+            entry per *attention* layer, each a tensor of shape
+            `(num_heads, prompt_len, prompt_len)` over the prompt positions.
+            Kept per-layer rather than stacked because layers may differ in head
+            count. Only attention-bearing layers appear, in order; the
+            corresponding true layer numbers are in `attention_layer_indices`.
+            `None` if attentions were not captured.
         attention_layer_indices: The zero-based decoder-layer index of each
-            entry in :attr:`prompt_attentions`, so a hybrid model's attentions
-            can be labeled with their real layer numbers. ``None`` if attentions
-            were not captured.
+            entry in `prompt_attentions`, so a hybrid model's attentions can be
+            labeled with their real layer numbers. `None` if attentions were not
+            captured.
     """
 
     group: str
@@ -208,8 +211,8 @@ class Generation:
         """Store the completion and captured signals for a single prompt.
 
         This is a plain data container; instances are normally created by
-        :meth:`_from_batch` rather than directly. See the class docstring for
-        the meaning of each argument.
+        [`Model.generate`][lophius.models.Model.generate] rather than directly.
+        See the class docstring for the meaning of each argument.
         """
         self.group = group
         self.prompt_text = prompt_text
@@ -236,7 +239,7 @@ class Generation:
 
     @property
     def num_prompt_tokens(self) -> int:
-        """The number of (unpadded) prompt tokens."""
+        """The number of prompt tokens."""
         return len(self.prompt_token_ids)
 
     @property
@@ -256,33 +259,31 @@ class Generation:
         attention_layer_indices: list[int],
         logits_capturer: _TopLogitsCapturer | None = None,
     ) -> list[Generation]:
-        """Split a batched generation result into per-prompt ``Generation``s.
+        """Split a batched generation result into per-prompt generations.
 
-        The batch was left-padded before generation, so every sequence is
-        right-aligned: the real prompt tokens occupy the trailing columns and
-        the generated tokens begin at the shared column ``prompt_length``. This
-        method undoes the padding and the batching, producing one
-        :class:`Generation` per prompt with its signals sliced out and moved to
+        The batching and padding are undone, producing one
+        [`Generation`][lophius.outputs.Generation] per prompt with its signals on
         the CPU.
 
         Args:
-            batch: The ``(group, prompt)`` pairs generated for, in batch order.
-            result: The object returned by ``generate`` with
-                ``return_dict_in_generate=True``.
+            batch: The `(group, prompt)` pairs generated for, in batch order.
+            result: The object returned by `generate` with
+                `return_dict_in_generate=True`.
             input_ids: The (left-padded) prompt token ids of shape
-                ``(batch, prompt_length)``.
+                `(batch, prompt_length)`.
             attention_mask: The prompt attention mask of the same shape, with
-                ``0`` marking padding positions.
+                `0` marking padding positions.
             prompt_length: The number of prompt columns (shared by the batch).
             tokenizer: The tokenizer, used to decode tokens and text.
             attention_layer_indices: The decoder-layer index of each captured
-                attention layer, mapping the compact captured attentions back to
-                their true layer positions.
+                attention layer, mapping the captured attentions back to their
+                true layer positions.
             logits_capturer: The processor that captured per-step top-k logit
-                data during generation, or ``None`` if logits were not captured.
+                data during generation, or `None` if logits were not captured.
 
         Returns:
-            One :class:`Generation` per prompt in ``batch``, in order.
+            One [`Generation`][lophius.outputs.Generation] per prompt in `batch`,
+                in order.
         """
         # Stack each per-step captured buffer into a single tensor indexed by
         # ``[step, batch, k]`` (or ``[step, batch]`` for entropy), so a
@@ -425,25 +426,24 @@ class Generation:
 class Output:
     """The result of generating for one or many prompts with a single model.
 
-    An ``Output`` bundles the model that produced it, the settings it was
-    produced with, and one :class:`Generation` per prompt. It holds a reference
-    back to its :class:`Model`, so the viewer can surface live model details
-    (source, tokenizer, architecture) without duplicating them here; the
+    An `Output` bundles the model that produced it, the settings it was produced
+    with, and one [`Generation`][lophius.outputs.Generation] per prompt. It holds
+    a reference back to its live [`Model`][lophius.models.Model], while the
     settings that describe *this* generation specifically (system prompt,
     generation kwargs, and which signals were captured) are snapshotted so they
     remain accurate even if the model is later reloaded.
 
     Attributes:
         model: The model that produced these generations.
-        generations: One :class:`Generation` per prompt, in the order the
-            prompts were given (grouped by prompt group).
+        generations: One [`Generation`][lophius.outputs.Generation] per prompt, in
+            the order the prompts were given (grouped by prompt group).
         system_prompt: The system prompt applied to every prompt, if any.
         has_logits: Whether logits were captured.
         has_hidden_states: Whether hidden states were captured.
         has_attentions: Whether attentions were captured.
-        generation_kwargs: The resolved keyword arguments passed to ``generate``.
+        generation_kwargs: The resolved keyword arguments passed to `generate`.
         batch_size: The batch size used (the discovered size when it was found
-            automatically), or ``None`` if generation processed everything in a
+            automatically), or `None` if generation processed everything in a
             single batch.
         top_logits: The number of highest-logit tokens kept per generated
             position when logits were captured.
@@ -473,7 +473,8 @@ class Output:
     ) -> None:
         """Store the generations and the settings they were produced with.
 
-        This is normally created by :meth:`Model.generate` rather than directly.
+        This is normally created by
+        [`Model.generate`][lophius.models.Model.generate] rather than directly.
         See the class docstring for the meaning of each argument.
         """
         self.model = model
@@ -489,8 +490,8 @@ class Output:
         # The current hidden-state selection made in the viewer's Hidden States
         # tab, as ``(generation_indices, layer_row)``, or ``None`` when nothing
         # is selected. Set by the viewer as the user selects points (see
-        # :meth:`_set_hidden_state_selection`) and read back by
-        # :attr:`selected_hidden_states`, so a visual selection can be pulled
+        # ``_set_hidden_state_selection``) and read back by
+        # ``selected_hidden_states``, so a visual selection can be pulled
         # into code.
         self._hidden_state_selection: tuple[list[int], int] | None = None
 
@@ -499,7 +500,7 @@ class Output:
         """The distinct prompt-group labels, in first-seen order.
 
         When no prompt groups were used every generation shares the implicit
-        empty label, so this is simply ``[""]``.
+        empty label, so this is simply `[""]`.
         """
         seen: dict[str, None] = {}
         for generation in self.generations:
@@ -514,7 +515,7 @@ class Output:
                 the implicit group used when no groups were given).
 
         Returns:
-            The generations whose group is ``label``, in order.
+            The generations whose group is `label`, in order.
         """
         return [
             generation for generation in self.generations if generation.group == label
@@ -526,16 +527,15 @@ class Output:
 
         When points are selected in the Hidden States tab's scatter plot (by
         dragging a selection box), this returns their first-token hidden states
-        at the layer currently displayed, stacked into a ``(num_selected,
-        hidden)`` tensor -- letting a visual selection be pulled straight into
-        code (e.g. assigned to a variable in another notebook cell). The rows
-        are in prompt order, and the layer is whichever the plot currently
-        shows.
+        at the layer currently displayed, stacked into a `(num_selected, hidden)`
+        tensor, letting a visual selection be pulled straight into code (e.g.
+        assigned to a variable in another notebook cell). The rows are in prompt
+        order, and the layer is whichever the plot currently shows.
 
         Returns:
-            A ``(num_selected, hidden)`` tensor of the selected layer's hidden
-            states, or ``None`` if no points are selected (or hidden states
-            were never captured).
+            A `(num_selected, hidden)` tensor of the selected layer's hidden
+                states, or `None` if no points are selected (or hidden states
+                were never captured).
         """
         if self._hidden_state_selection is None:
             return None
@@ -561,12 +561,13 @@ class Output:
         """Record the current hidden-state selection made in the viewer.
 
         Called by the Hidden States tab as the user selects (or clears) points,
-        so :attr:`selected_hidden_states` reflects the live selection. Passing
-        an empty or ``None`` ``indices`` clears the selection.
+        so [`selected_hidden_states`][lophius.outputs.Output.selected_hidden_states]
+        reflects the live selection. Passing an empty or `None` `indices` clears
+        the selection.
 
         Args:
             indices: The indices of the selected generations (prompt order), or
-                ``None``/empty to clear the selection.
+                `None`/empty to clear the selection.
             layer_row: The hidden-state tensor row (layer) currently displayed.
         """
         self._hidden_state_selection = (indices, layer_row) if indices else None
@@ -586,7 +587,7 @@ class Output:
         )
 
     def __getitem__(self, index: int) -> Generation:
-        """Return the generation at ``index``."""
+        """Return the generation at `index`."""
         return self.generations[index]
 
     def __iter__(self) -> Iterator[Generation]:
@@ -596,20 +597,13 @@ class Output:
     def _prompts(
         self,
     ) -> str | list[str] | Prompts | dict[str, str | list[str] | Prompts]:
-        """Reconstruct the ``prompts`` argument that produced these generations.
+        """Reconstruct the `prompts` argument that produced these generations.
 
-        The generations retain each prompt's text and group in their original
-        order (and, since generation groups prompts contiguously by group, that
-        order round-trips faithfully). This rebuilds the value in the form
-        :meth:`Model.generate` accepts: a plain list when there are no groups
-        (the single implicit empty group), or a ``dict`` mapping each group
-        label to its prompts otherwise.
-
-        The return type mirrors :meth:`Model.generate`'s ``prompts`` parameter
-        so the result can be fed straight back to it. (The ``str`` and
-        ``Prompts`` union members are never actually produced here; they are
-        included only to match that wider parameter type, since ``dict`` is
-        invariant in its value type.)
+        The value is rebuilt in the form
+        [`Model.generate`][lophius.models.Model.generate] accepts, so it can be
+        fed straight back to it: a plain list when there are no groups (the single
+        implicit empty group), or a `dict` mapping each group label to its prompts
+        otherwise.
 
         Returns:
             The prompts as a list (ungrouped) or a group-label-to-prompts dict.
@@ -627,22 +621,14 @@ class Output:
         """Re-run generation to capture a missing signal and splice it in.
 
         Re-runs generation for the same prompts with *only* the named signal
-        requested (keeping generation cheap and memory-light), then splices the
-        freshly captured tensors into the existing :class:`Generation`
-        objects -- leaving any already-captured signals untouched.
-
-        The original :attr:`generation_kwargs` and :attr:`batch_size` are
-        reused so that, together with the fixed seed in :meth:`Model.generate`,
-        the re-run reproduces the exact same completions -- which matters for
-        logits, indexed by generated token, so the spliced tensors line up
-        position for position. (Hidden states and attentions are prompt-only, so
-        :meth:`Model.generate` captures them in its own single-token prefill
-        pass, making this re-run cheap for them regardless of completion
-        length.)
+        requested, then splices the freshly captured tensors into the existing
+        [`Generation`][lophius.outputs.Generation] objects, leaving any
+        already-captured signals untouched. The re-run reproduces the exact same
+        completions, so the spliced tensors line up position for position.
 
         Args:
-            signal: Which signal to capture: ``"logits"``, ``"hidden_states"``,
-                or ``"attentions"``.
+            signal: Which signal to capture: `"logits"`, `"hidden_states"`, or
+                `"attentions"`.
         """
         # Re-run requesting only this signal, at the original batch size so the
         # deterministic completions are reproduced exactly (a different batch
@@ -692,7 +678,8 @@ class Output:
             exclude: MIME types to exclude from the bundle.
 
         Returns:
-            The MIME bundle produced by the associated :class:`OutputViewer`.
+            The MIME bundle produced by the associated
+                [`OutputViewer`][lophius.outputs_ui.OutputViewer].
         """
         # Imported lazily to break the circular import: ``outputs_ui`` imports
         # ``Output`` from this module for its type annotations.
@@ -702,16 +689,18 @@ class Output:
 
 
 class Outputs:
-    """A wrapper around multiple :class:`Output` objects.
+    """A wrapper around multiple [`Output`][lophius.outputs.Output] objects.
 
-    An ``Outputs`` object holds a collection of outputs and exists to display
-    and compare them together. It is the multi-model analogue of an
-    :class:`Output`: :meth:`Models.generate` produces one, collecting the
-    :class:`Output` of every model for the same prompts and settings so the
-    per-model results can be viewed side by side.
+    An `Outputs` object holds a collection of outputs and exists to display and
+    compare them together. It is the multi-model analogue of an
+    [`Output`][lophius.outputs.Output]:
+    [`Models.generate`][lophius.models.Models.generate] produces one, collecting
+    the [`Output`][lophius.outputs.Output] of every model for the same prompts and
+    settings so the per-model results can be viewed side by side.
 
-    Unlike :class:`Models`, this performs no loading or processing: it simply
-    wraps an already-produced list of :class:`Output` objects.
+    Unlike [`Models`][lophius.models.Models], this performs no loading or
+    processing: it simply wraps an already-produced list of
+    [`Output`][lophius.outputs.Output] objects.
 
     Attributes:
         outputs: The wrapped outputs.
@@ -724,11 +713,12 @@ class Outputs:
 
         Args:
             outputs: The outputs to wrap, in order (typically one per model, as
-                produced by :meth:`Models.generate`).
+                produced by [`Models.generate`][lophius.models.Models.generate]).
 
         Raises:
-            ValueError: If ``outputs`` is empty, since an ``Outputs`` collection
-                must contain at least one output.
+            ValueError: If `outputs` is empty, since an
+                [`Outputs`][lophius.outputs.Outputs] collection must contain at
+                least one output.
         """
         # An ``Outputs`` collection is meaningless without any outputs to act
         # on. Copy the list so the caller's list is not retained or mutated.
@@ -756,25 +746,30 @@ class Outputs:
     def __getitem__(self, index: int | slice | str) -> Output | Outputs:
         """Return the output(s) selected by an index, slice, or model source.
 
-        Mirroring :meth:`Models.__getitem__`: indexing with a single integer
-        returns the corresponding :class:`Output`; a slice returns a new
-        :class:`Outputs` holding the selected outputs (reused as-is); and a
-        string selects outputs by their producing model's
-        :attr:`Model.source`, returning that :class:`Output` for a single match
-        or a new :class:`Outputs` of all matches (in order) for several.
+        Mirroring [`Models`][lophius.models.Models]' own indexing:
+        indexing with a single integer returns the corresponding
+        [`Output`][lophius.outputs.Output]; a slice returns a new
+        [`Outputs`][lophius.outputs.Outputs] holding the selected outputs (reused
+        as-is); and a string selects outputs by their producing model's
+        `source`, returning that
+        [`Output`][lophius.outputs.Output] for a single match or a new
+        [`Outputs`][lophius.outputs.Outputs] of all matches (in order) for several.
 
         Args:
             index: An integer index, a slice, or a model source string.
 
         Returns:
-            The :class:`Output` at an integer index; a new :class:`Outputs` for
-            a slice; and, for a source string, the matching :class:`Output`
-            (one match) or an :class:`Outputs` of all matches (several).
+            The [`Output`][lophius.outputs.Output] at an integer index; a new
+                [`Outputs`][lophius.outputs.Outputs] for a slice; and, for a
+                source string, the matching [`Output`][lophius.outputs.Output]
+                (one match) or an [`Outputs`][lophius.outputs.Outputs] of all
+                matches (several).
 
         Raises:
-            ValueError: If ``index`` is a slice that selects no outputs, since
-                an :class:`Outputs` collection must contain at least one output.
-            KeyError: If ``index`` is a source string that matches no output.
+            ValueError: If `index` is a slice that selects no outputs, since an
+                [`Outputs`][lophius.outputs.Outputs] collection must contain at
+                least one output.
+            KeyError: If `index` is a source string that matches no output.
         """
         if isinstance(index, slice):
             selected = self.outputs[index]
@@ -817,7 +812,8 @@ class Outputs:
             exclude: MIME types to exclude from the bundle.
 
         Returns:
-            The MIME bundle produced by the associated :class:`OutputsViewer`.
+            The MIME bundle produced by the associated
+                [`OutputsViewer`][lophius.outputs_ui.OutputsViewer].
         """
         # Imported lazily to break the circular import: ``outputs_ui`` imports
         # ``Outputs`` from this module for its type annotations.

@@ -1,6 +1,15 @@
 # SPDX-License-Identifier: AGPL-3.0-or-later
 # Copyright (C) 2026  Philipp Emanuel Weidmann <pew@worldwidemann.com> + contributors
 
+"""Collections of text prompts to generate for.
+
+This module defines [`Prompts`][lophius.prompts.Prompts], a collection of prompts
+loaded from a local file, a Hugging Face dataset, or an explicit list. Each
+prompt carries an *active* flag, so a subset of a larger collection can be
+selected (interactively in a notebook or in code) and handed to
+[`Model.generate`][lophius.models.Model.generate].
+"""
+
 from __future__ import annotations
 
 import os
@@ -27,21 +36,20 @@ class Prompts:
     * From a **Hugging Face dataset**, in which case the values of a chosen
       column across a chosen split become the prompts.
     * From an **explicit list**, either of plain strings or of
-      ``(prompt, active)`` tuples, which is used as-is.
+      `(prompt, active)` tuples, which is used as-is.
 
-    Which source is used is decided by the type and value of ``source``; see
-    :meth:`__init__`.
+    Which source is used is decided by the type and value of `source`; see below.
 
     Each prompt additionally carries an *active* flag. All prompts are active by
     default. Iterating over the collection yields only the active prompts, and
     the flags are preserved when the collection is sliced.
 
     Attributes:
-        source: The identifier or path the prompts were loaded from, or ``None``
+        source: The identifier or path the prompts were loaded from, or `None`
             when constructed from an explicit list of strings.
-        split: The dataset split the prompts were loaded from, or ``None`` when
+        split: The dataset split the prompts were loaded from, or `None` when
             not loaded from a dataset.
-        column: The dataset column the prompts were taken from, or ``None`` when
+        column: The dataset column the prompts were taken from, or `None` when
             not loaded from a dataset.
     """
 
@@ -62,28 +70,28 @@ class Prompts:
 
         The source is interpreted as follows:
 
-        * If ``source`` is a list, it is used directly as the prompts. Its items
-          may be plain strings or ``(prompt, active)`` tuples; plain strings
+        * If `source` is a list, it is used directly as the prompts. Its items
+          may be plain strings or `(prompt, active)` tuples; plain strings
           default to active.
-        * Otherwise, if ``source`` is a path to an existing local file, the
+        * Otherwise, if `source` is a path to an existing local file, the
           prompts are the nonempty lines of that file (each stripped of
           surrounding whitespace).
-        * Otherwise, ``source`` is treated as a Hugging Face dataset identifier
-          and the prompts are read from the given ``column`` of the given
-          ``split``.
+        * Otherwise, `source` is treated as a Hugging Face dataset identifier
+          and the prompts are read from the given `column` of the given
+          `split`.
 
         Prompts loaded from a file or dataset, and those given as plain strings,
-        start out active; prompts given as ``(prompt, active)`` tuples use the
+        start out active; prompts given as `(prompt, active)` tuples use the
         flag from the tuple.
 
         Args:
             source: An explicit list of prompts (plain strings or
-                ``(prompt, active)`` tuples), a path to a local text file, or a
+                `(prompt, active)` tuples), a path to a local text file, or a
                 Hugging Face dataset identifier on the Hub.
             split: The dataset split to load. Only used when loading from a
                 dataset. Defaults to the first 100 rows of the training split.
             column: The dataset column to read prompts from. Only used when
-                loading from a dataset. Defaults to ``"text"``.
+                loading from a dataset. Defaults to `"text"`.
         """
         if isinstance(source, list):
             # Explicit list of prompts: there is no path or dataset, so the
@@ -130,7 +138,7 @@ class Prompts:
 
         Returns:
             The nonempty lines of the file, each stripped of surrounding
-            whitespace, in file order.
+                whitespace, in file order.
         """
         with open(path, encoding="utf-8") as file:
             # Keep only nonempty lines after stripping surrounding whitespace,
@@ -148,10 +156,10 @@ class Prompts:
 
         Returns:
             The column's values as strings, with empty or missing values
-            skipped, in dataset order.
+                skipped, in dataset order.
 
         Raises:
-            ValueError: If the dataset split does not contain ``column``.
+            ValueError: If the dataset split does not contain `column`.
         """
         dataset = load_dataset(source, split=split)
 
@@ -178,11 +186,11 @@ class Prompts:
         """The Hugging Face Hub URL the prompts were loaded from, if applicable.
 
         A source has a Hub URL only when the prompts were loaded from a dataset
-        (i.e. :attr:`split` is set).
+        (i.e. `split` is set).
 
         Returns:
-            The URL of the dataset's page on the Hugging Face Hub, or ``None``
-            if the prompts were loaded from a local file or an explicit list.
+            The URL of the dataset's page on the Hugging Face Hub, or `None`
+                if the prompts were loaded from a local file or an explicit list.
         """
         # Only dataset-sourced prompts (where ``split`` is set) have a Hub URL.
         if self.split is None:
@@ -220,7 +228,7 @@ class Prompts:
         """Each prompt paired with its active flag, in order.
 
         Returns:
-            A list of ``(prompt, active)`` tuples, one per prompt.
+            A list of `(prompt, active)` tuples, one per prompt.
         """
         return list(self._prompts)
 
@@ -235,7 +243,7 @@ class Prompts:
         return sum(active for _prompt, active in self._prompts)
 
     def set_active(self, index: int, active: bool) -> None:
-        """Set whether the prompt at ``index`` is active.
+        """Set whether the prompt at `index` is active.
 
         Args:
             index: The position of the prompt whose flag should be changed.
@@ -247,7 +255,7 @@ class Prompts:
         self._prompts[index] = (prompt, bool(active))
 
     def set_prompt(self, index: int, prompt: str) -> None:
-        """Set the text of the prompt at ``index``.
+        """Set the text of the prompt at `index`.
 
         Args:
             index: The position of the prompt whose text should be changed.
@@ -281,15 +289,15 @@ class Prompts:
         """Return the prompt at an index, or a sub-collection for a slice.
 
         Indexing with a single integer returns the corresponding prompt string.
-        Indexing with a slice returns a new :class:`Prompts` holding the
-        selected prompts, preserving each prompt's active flag.
+        Indexing with a slice returns a new [`Prompts`][lophius.prompts.Prompts]
+        holding the selected prompts, preserving each prompt's active flag.
 
         Args:
             index: An integer index or a slice.
 
         Returns:
-            The prompt at ``index`` for an integer, or a new ``Prompts`` for a
-            slice.
+            The prompt at `index` for an integer, or a new
+                [`Prompts`][lophius.prompts.Prompts] for a slice.
         """
         if isinstance(index, slice):
             # Reconstruct from the ``(prompt, active)`` pairs so the sliced
@@ -314,7 +322,8 @@ class Prompts:
             exclude: MIME types to exclude from the bundle.
 
         Returns:
-            The MIME bundle produced by the associated :class:`PromptsViewer`.
+            The MIME bundle produced by the associated
+                [`PromptsViewer`][lophius.prompts_ui.PromptsViewer].
         """
         # Imported lazily to break the circular import: ``prompts_ui`` imports
         # ``Prompts`` from this module for its type annotations.

@@ -10,6 +10,7 @@ hide:
         members:
             - init
             - load
+            - load_prompts
             - models
             - prompts
             - outputs

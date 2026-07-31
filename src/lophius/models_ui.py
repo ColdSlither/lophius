@@ -1,6 +1,17 @@
 # SPDX-License-Identifier: AGPL-3.0-or-later
 # Copyright (C) 2026  Philipp Emanuel Weidmann <pew@worldwidemann.com> + contributors
 
+"""The interactive viewers for models and model collections.
+
+This module defines [`ModelViewer`][lophius.models_ui.ModelViewer], the viewer
+displayed when a [`Model`][lophius.models.Model] is shown in a notebook, and
+[`ModelsViewer`][lophius.models_ui.ModelsViewer], its counterpart for a
+[`Models`][lophius.models.Models] collection. The model viewer presents the
+model's statistics, module hierarchy, tokenizer, and vocabulary across a set of
+tabs, two of which expose the model and tokenizer configurations for live editing
+and reloading.
+"""
+
 from __future__ import annotations
 
 import asyncio
@@ -85,7 +96,7 @@ _LANGUAGE_NAME_HINTS: tuple[str, ...] = ("language", "text", "causallm")
 # but should still be classified -- and colored -- as attention in the
 # Architecture tab. This extends, rather than modifies, the shared
 # ``_ATTENTION_NAME_HINTS``: that set also drives functionality outside the UI
-# (e.g. :attr:`Model.attention_classes` and :attr:`Model.attention_layer_indices`,
+# (e.g. ``Model.attention_classes`` and ``Model.attention_layer_indices``,
 # which force eager attention and slice out real attention weights), where
 # these variants deliberately do *not* count as attention, since they produce
 # no such weights to capture.
@@ -135,8 +146,8 @@ def _module_role_icon(cls: type) -> str:
     """Return the Material Icons name for a module class based on its role.
 
     The role is inferred heuristically from the class name (e.g. attention,
-    normalization, MLP, or embedding modules). Modules that don't match any
-    known role use a neutral default icon.
+    normalization, MLP, or embedding modules). Modules that don't match any known
+    role use a neutral default icon.
 
     Args:
         cls: The module class to classify.
@@ -154,17 +165,16 @@ def _module_role_icon(cls: type) -> str:
 def _module_role_category(cls: type) -> str | None:
     """Return the role category identifier for a module class.
 
-    The category is inferred from the same priority-ordered heuristics as
-    :func:`_module_role_icon`, and is used to color-code the module's node in
-    the Architecture tab (see :func:`_module_color_css`). Modules that don't
-    match any known role return ``None`` and retain the tree's standard color.
+    The category is inferred from the same heuristics as the module's icon, and
+    determines the color its node is given in the Architecture tab. Modules that
+    don't match any known role return `None` and retain the tree's standard color.
 
     Args:
         cls: The module class to classify.
 
     Returns:
-        A role category identifier (e.g. ``"attention"`` or ``"norm"``), or
-        ``None`` when the module has no recognized role.
+        A role category identifier (e.g. `"attention"` or `"norm"`), or `None`
+            when the module has no recognized role.
     """
     lowered = cls.__name__.lower()
     for category, hints, _icon, _color in _MODULE_ROLES:
@@ -182,21 +192,19 @@ _ModuleSignature = tuple[str, str, tuple[tuple[str, "_ModuleSignature"], ...]]
 def _module_signature(module: Module) -> _ModuleSignature:
     """Compute a structural signature used to detect interchangeable subtrees.
 
-    Two modules share a signature exactly when they are structurally
-    identical: the same class, the same one-line ``extra_repr`` description,
-    and the same child names each recursively holding an identical signature.
-    Parameter and buffer *values* are deliberately not considered (only
-    structure), and a child's position among its siblings is irrelevant --
-    only its name and subtree matter -- so the signature can be compared
-    between children at different positions (e.g. two entries of a
-    ``ModuleList``).
+    Two modules share a signature exactly when they are structurally identical:
+    the same class, the same one-line description, and the same child names each
+    recursively holding an identical signature. Parameter and buffer *values* are
+    deliberately not considered, and a child's position among its siblings is
+    irrelevant, so the signature can be compared between children at different
+    positions (e.g. two entries of a [`ModuleList`][torch.nn.ModuleList]).
 
     Args:
         module: The module to compute a signature for.
 
     Returns:
         A hashable, equality-comparable value that is equal for two modules
-        exactly when they are structurally identical.
+            exactly when they are structurally identical.
     """
     extra = ""
     with suppress(Exception):
@@ -211,19 +219,16 @@ def _module_signature(module: Module) -> _ModuleSignature:
 def _is_ordered_list(children: list[tuple[str, Module]]) -> bool:
     """Determine whether a module's children form a positionally named list.
 
-    A container such as :class:`~torch.nn.ModuleList` or
-    :class:`~torch.nn.Sequential` names its children by their consecutive
-    position (``"0"``, ``"1"``, ``"2"``, ...). Detecting this from the names
-    themselves (rather than checking the parent's class) means the same
-    aggregation applies uniformly to any module with this naming convention,
-    including custom container types.
+    A container such as [`ModuleList`][torch.nn.ModuleList] or
+    [`Sequential`][torch.nn.Sequential] names its children by their consecutive
+    position (`"0"`, `"1"`, `"2"`, ...), as may any custom container type.
 
     Args:
         children: The module's named children, in iteration order.
 
     Returns:
-        ``True`` if the children are named exactly ``"0"`` through
-        ``str(len(children) - 1)``, in that order.
+        `True` if the children are named exactly `"0"` through
+            `str(len(children) - 1)`, in that order.
     """
     return [name for name, _child in children] == [
         str(index) for index in range(len(children))
@@ -235,26 +240,20 @@ def _aggregate_children(
 ) -> list[tuple[str, Module]]:
     """Collapse runs of structurally identical, positionally named children.
 
-    When ``children`` form an ordered list (see :func:`_is_ordered_list`),
-    consecutive children with an identical structural signature (see
-    :func:`_module_signature`) are collapsed into a single entry, so that e.g.
-    a hundred identical decoder layers render as one aggregated item rather
-    than a hundred separate ones. The displayed name of an aggregated run is
-    the index range it spans (e.g. ``"0-2"``); a run of one keeps its bare
-    index. Children that are not an ordered list (e.g. the fixed, differently
-    named submodules of a decoder layer) are returned unchanged, since their
-    position carries no ordering to aggregate over.
-
-    Only one representative child (the first of each run) is kept, since the
-    aggregated entries are structurally identical and would otherwise render
-    the same subtree redundantly.
+    When the children are named by their position, consecutive children that are
+    structurally identical are collapsed into a single entry, so that e.g. a
+    hundred identical decoder layers appear as one aggregated item rather than a
+    hundred separate ones. The displayed name of an aggregated run is the index
+    range it spans (e.g. `"0-2"`); a run of one keeps its bare index. Children
+    that are not positionally named (e.g. the fixed, differently named submodules
+    of a decoder layer) are returned unchanged.
 
     Args:
         children: The module's named children, in iteration order.
 
     Returns:
-        A list of ``(display_name, representative_child)`` pairs, one per
-        aggregated run (or per child, if no aggregation applies).
+        A list of `(display_name, representative_child)` pairs, one per aggregated
+            run (or per child, if no aggregation applies).
     """
     if not _is_ordered_list(children):
         return children
@@ -283,25 +282,21 @@ def _aggregate_children(
 def _github_ref(version: str) -> tuple[str, bool]:
     """Derive the git ref to pin source links to from a package version.
 
-    Release versions map to their ``v``-prefixed tag (e.g. ``v5.12.1``).
-    Development builds report versions like ``5.12.0.dev0`` for which no such
-    tag exists, so those fall back to the ``main`` branch to avoid dead links.
-
-    A local version identifier (the PEP 440 ``+...`` suffix) is stripped before
-    matching and the plain release tag is used. In general such a suffix can
-    denote genuinely modified source (downstream patches, vendored fixes, ...),
-    but for the packages linked here it does not: PyTorch's ``+cu130``-style
-    suffix in e.g. ``2.12.1+cu130`` only records the build backend, so the
-    ``v2.12.1`` tag still matches the installed source.
+    Release versions map to their `v`-prefixed tag (e.g. `v5.12.1`). Development
+    builds report versions like `5.12.0.dev0` for which no such tag exists, so
+    those fall back to the `main` branch to avoid dead links. A local version
+    identifier (the PEP 440 `+...` suffix, e.g. PyTorch's `+cu130`) records only
+    the build backend and is ignored, since the plain release tag still matches
+    the installed source.
 
     Args:
-        version: A package version string (e.g. ``transformers.__version__``).
+        version: A package version string (e.g. `transformers.__version__`).
 
     Returns:
-        A ``(ref, is_pinned)`` tuple, where ``ref`` is a git tag or branch name
-        and ``is_pinned`` indicates whether ``ref`` is a version tag that
-        matches the installed code exactly. Line-number anchors are only
-        meaningful when pinned, since ``main`` drifts from the installed files.
+        A `(ref, is_pinned)` tuple, where `ref` is a git tag or branch name and
+            `is_pinned` indicates whether `ref` is a version tag that matches the
+            installed code exactly. Line-number anchors are only meaningful when
+            pinned, since `main` drifts from the installed files.
     """
     # Drop the local version identifier (build metadata such as ``+cu130``); it
     # doesn't correspond to a distinct source revision.
@@ -348,9 +343,9 @@ def _source_package(cls: type) -> str | None:
         cls: The class whose defining package should be identified.
 
     Returns:
-        The human-readable package name (e.g. ``"Transformers"`` or
-        ``"PyTorch"``), or ``None`` if the class does not belong to a package
-        with a known source repository.
+        The human-readable package name (e.g. `"Transformers"` or `"PyTorch"`),
+            or `None` if the class does not belong to a package with a known
+            source repository.
     """
     module = getattr(cls, "__module__", "") or ""
     top_level = module.split(".", 1)[0]
@@ -360,21 +355,18 @@ def _source_package(cls: type) -> str | None:
 def _github_source_url(cls: type) -> str | None:
     """Build a link to the source file of a class in its GitHub repository.
 
-    The link is derived from the class's module path, which mirrors the
-    repository's directory layout (e.g. ``transformers.models.llama.modeling_llama``
-    maps to ``src/transformers/models/llama/modeling_llama.py``, and
-    ``torch.nn.modules.linear`` maps to ``torch/nn/modules/linear.py``). It is
-    pinned to the git tag of the installed package version so that the link
-    remains valid regardless of later changes on the ``main`` branch. When the
-    defining line number can be determined, a line anchor is appended.
+    The link is pinned to the git tag of the installed package version, so it
+    points at the exact code being introspected regardless of later changes on the
+    `main` branch. When the defining line number can be determined, a line anchor
+    is appended.
 
     Args:
         cls: The class whose source file should be linked.
 
     Returns:
-        A URL pointing to the class's source file on GitHub, or ``None`` if the
-        class does not belong to a package with a known source repository (i.e.
-        ``transformers`` or ``torch``).
+        A URL pointing to the class's source file on GitHub, or `None` if the
+            class does not belong to a package with a known source repository
+            (i.e. `transformers` or `torch`).
     """
     module = getattr(cls, "__module__", "") or ""
     top_level = module.split(".", 1)[0]
@@ -405,9 +397,8 @@ def _class_link(cls: type) -> str:
 
     Returns:
         A fragment (rendered within Markdown) containing the class name in code
-        formatting. When the class lives in ``transformers`` or ``torch`` it is
-        hyperlinked to its source file via an HTML anchor that opens in a new
-        tab; otherwise it is plain Markdown inline code.
+            formatting, hyperlinked to its source file when the class lives in
+            `transformers` or `torch`.
     """
     name = cls.__name__
     url = _github_source_url(cls)
@@ -433,7 +424,7 @@ def _format_count(value: int) -> str:
 
 # Prefix for the value assigned to a tree item's ``color`` attribute (which is
 # reflected to the ``data-color`` HTML attribute) when color-coding modules in
-# the Architecture tab. See :func:`_module_color_css` for the full mechanism.
+# the Architecture tab. See ``_module_color_css`` for the full mechanism.
 _MODULE_COLOR_PREFIX = "module-"
 
 
@@ -441,11 +432,11 @@ def _module_color_value(category: str | None) -> str | None:
     """Return the tree-item ``color`` value used to color-code a category.
 
     Args:
-        category: A module role category (see :func:`_module_role_category`).
+        category: A module role category.
 
     Returns:
-        The prefixed value to assign to the tree item's ``color`` attribute, or
-        ``None`` to leave the default tree color untouched.
+        The prefixed value to assign to the tree item's `color` attribute, or
+            `None` to leave the default tree color untouched.
     """
     return f"{_MODULE_COLOR_PREFIX}{category}" if category is not None else None
 
@@ -453,19 +444,9 @@ def _module_color_value(category: str | None) -> str | None:
 def _module_color_css() -> str:
     """Generate the CSS that color-codes Architecture-tab tree nodes by role.
 
-    ``pmui.Tree`` does not officially support arbitrary per-node colors, so this
-    relies on a deliberate hack. A tree item's ``color`` attribute is reflected
-    to a ``data-color`` HTML attribute on the node, which is normally used to
-    tint the *selection* state from a small predefined palette. By assigning a
-    non-palette value (``module-<category>``) to non-selectable nodes, that
-    ``data-color`` becomes a stable, per-role hook that carries no built-in
-    styling of its own, which this CSS then targets to color each node's icon
-    and label. (The broken button colors that the non-standard value would
-    otherwise cause are repaired by static rules in ``styles.css``.)
-
-    The rules are generated here, rather than hand-written in ``styles.css``, so
-    the node colors stay in lockstep with the role table (:data:`_MODULE_ROLES`)
-    and the shared Material palette (:data:`_MATERIAL_COLORS`).
+    Each recognized module role gets a rule coloring the icon and label of the
+    tree nodes carrying that role. Generating the rules keeps the node colors in
+    lockstep with the role table and the shared Material palette.
 
     Returns:
         A CSS string with one color rule per module role category.
@@ -506,15 +487,10 @@ _MAX_SAFE_INT = 2**53 - 1
 def _json_safe(value: Any) -> Any:
     """Recursively make a JSON-editor value safe to serialize to the browser.
 
-    Integers whose magnitude exceeds JavaScript's safe range (see
-    :data:`_MAX_SAFE_INT`) are converted to ``float`` so Bokeh serializes them
-    on its float path instead of emitting an "out of range integer" warning.
-    The values this affects are large "unbounded" sentinels (e.g. a tokenizer's
-    ``model_max_length`` of ``int(1e30)``) that originate from a ``float``
-    literal and so round-trip through ``float`` losslessly anyway; they can't be
-    represented exactly in the browser regardless. Containers are copied so the
-    live configuration is left untouched. ``bool`` is passed through unchanged
-    (it is a subclass of ``int`` but never out of range).
+    Integers whose magnitude exceeds JavaScript's safe range are converted to
+    `float`. The values this affects are large "unbounded" sentinels (e.g. a
+    tokenizer's `model_max_length` of `int(1e30)`) that cannot be represented
+    exactly in the browser anyway. The live configuration is left untouched.
 
     Args:
         value: A value from a configuration dictionary (possibly nested).
@@ -536,19 +512,10 @@ def _json_safe(value: Any) -> Any:
 def _apply_config_edits(config: PretrainedConfig, edits: dict[str, Any]) -> None:
     """Apply edited values from the config editor back onto a live config.
 
-    The :class:`~panel.widgets.JSONEditor` serializes the configuration with
-    :meth:`PretrainedConfig.to_dict`, which renders nested sub-configurations
-    (e.g. ``vision_config`` or ``text_config``) as plain dictionaries. Writing
-    such a dictionary straight back with ``setattr`` would *replace* the live
-    :class:`~transformers.PretrainedConfig` sub-object with a bare ``dict``.
-    That breaks later code that expects a real config object -- most visibly on
-    reload, where ``transformers`` iterates ``config.sub_configs`` and assigns
-    ``sub_config.dtype = ...``, raising ``AttributeError`` on a ``dict``.
-
-    To avoid that, whenever the current attribute value is itself a
-    :class:`~transformers.PretrainedConfig` and the edited value is a
-    dictionary, the edit is applied *recursively* onto the existing sub-config
-    object rather than overwriting it. All other values are set directly.
+    Nested sub-configurations (e.g. `vision_config` or `text_config`) are updated
+    in place, so they keep their
+    [`PretrainedConfig`][transformers.PretrainedConfig] type rather than being
+    replaced by plain dictionaries.
 
     Args:
         config: The live configuration (or sub-configuration) object to update.
@@ -567,49 +534,33 @@ def _apply_config_edits(config: PretrainedConfig, edits: dict[str, Any]) -> None
 
 
 class _JSONEditor(pn.widgets.JSONEditor):
-    """A :class:`~panel.widgets.JSONEditor` that is usable for live editing.
+    """A [`JSONEditor`][panel.widgets.JSONEditor] that is usable for live editing.
 
-    This subclass works around two shortcomings of Panel's ``JSONEditor`` that
-    make in-place editing of a value (e.g. changing a config field) unreliable.
+    This subclass works around two shortcomings of Panel's editor that make
+    in-place editing of a value (e.g. changing a config field) unreliable: an
+    overly strict validation of the current selection, which aborts an edit made
+    at anything above a crawl, and an echo of each front-end edit back to the
+    front end, which re-renders the editor and mangles input that has not been
+    committed yet.
 
-    **1. Overly strict ``selection`` validation.** Panel declares ``selection``
-    as a list whose items must be strings. While a value is being edited
-    quickly, the bundled front-end editor briefly reports a selection
-    containing ``None`` (an in-between state as the edited node is re-created).
-    That transient update fails the item-type validation and raises a
-    ``TypeError`` before any watcher can react, aborting the edit; typing slowly
-    avoids the intermediate state and so appears to work. Overriding
-    ``selection`` with a non-item-typed list tolerates those momentary ``None``
-    entries. ``item_type=None`` must be passed *explicitly*: param inherits any
-    slot left unset on an overriding parameter from the same-named parameter on
-    the base class, so merely omitting ``item_type`` would silently re-inherit
-    the parent's ``item_type=str`` and leave the constraint (and the bug) in
-    place.
-
-    **2. Echo of front-end edits back to the front-end.** The editor reports
-    edits via a custom ``json_edit`` bokeh *event* (not a normal property
-    change), which Panel handles by assigning to ``value``. That assignment
-    propagates back out and pushes the ``data`` property to the front-end,
-    re-rendering the editor and clobbering input that hasn't been committed yet
-    -- so typing at anything above a crawl gets mangled. Panel already guards
-    against such boomerangs in ``_update_model``, but only for changes recorded
-    in ``self._events`` by the normal property-change path
-    (``_comm_change``/``_server_change``); a ``json_edit`` event bypasses that
-    registration, so the guard never fires. ``_process_event`` is overridden to
-    register the incoming value under its model property name (``data``, to
-    which ``value`` is renamed), exactly as the property path would, so the
-    existing boomerang detection recognizes the round-trip and drops the echo
-    instead of re-rendering the editor.
+    Attributes:
+        selection: The current selection.
     """
 
-    selection = param.List(
-        default=[],
-        item_type=None,
-        doc="""
-        Current selection. Overridden to explicitly drop the ``item_type=str``
-        constraint so a transient ``None`` reported by the front-end during
-        editing does not raise.""",
-    )
+    # Overrides the base class's ``selection`` purely to drop its
+    # ``item_type=str`` constraint. While a value is being edited quickly, the
+    # bundled front-end editor briefly reports a selection containing ``None``
+    # (an in-between state as the edited node is re-created), which fails that
+    # validation and raises a ``TypeError`` before any watcher can react,
+    # aborting the edit; typing slowly avoids the intermediate state and so
+    # appears to work. ``item_type=None`` must be passed *explicitly*: param
+    # inherits any slot left unset on an overriding parameter from the same-named
+    # parameter on the base class, so merely omitting ``item_type`` would
+    # silently re-inherit ``item_type=str`` and leave the constraint (and the
+    # bug) in place. ``doc`` is deliberately left unset for that same reason: the
+    # inherited "Current selection." is exactly right, so restating it here would
+    # be redundant.
+    selection = param.List(default=[], item_type=None)
 
     def _process_event(self, event: Any) -> None:
         # Record the front-end-originated value so Panel's boomerang detection
@@ -625,19 +576,19 @@ class _JSONEditor(pn.widgets.JSONEditor):
 
 
 class ModelViewer(Viewer):
-    """A Panel viewer that renders a tabbed summary of a :class:`Model`.
+    """A Panel viewer that renders a tabbed summary of a model.
 
     The viewer exposes six tabs:
 
-    * **Model** -- basic information and statistics about the model, with links
+    * **Model**: basic information and statistics about the model, with links
       to the relevant Transformers and PyTorch source files.
-    * **Architecture** -- a tree view of the model's modules and their
+    * **Architecture**: a tree view of the model's modules and their
       subcomponents.
-    * **Config** -- an editable JSON view of the model configuration.
-    * **Tokenizer** -- tokenizer details and an editable chat template.
-    * **Vocabulary** -- a read-only table of every token in the tokenizer's
+    * **Config**: an editable JSON view of the model configuration.
+    * **Tokenizer**: tokenizer details and an editable chat template.
+    * **Vocabulary**: a read-only table of every token in the tokenizer's
       vocabulary and its per-token flags.
-    * **Tokenizer Config** -- an editable JSON view of the tokenizer's
+    * **Tokenizer Config**: an editable JSON view of the tokenizer's
       construction configuration.
 
     Attributes:
@@ -651,11 +602,13 @@ class ModelViewer(Viewer):
 
         Args:
             model: The model to display.
-            standalone: Whether this viewer owns its top-level frontend
-                readiness gate. This is the default. A parent that gates a
-                complete collection -- notably :class:`ModelsViewer` -- passes
-                ``False`` to avoid nested gates.
-            **params: Additional parameters forwarded to the Panel ``Viewer``.
+            standalone: Whether this viewer owns its top-level frontend readiness
+                gate. This is the default. A parent that gates a complete
+                collection (notably
+                [`ModelsViewer`][lophius.models_ui.ModelsViewer]) passes `False`
+                to avoid nested gates.
+            **params: Additional parameters forwarded to the Panel
+                [`Viewer`][panel.viewable.Viewer].
         """
         self.model = model
         super().__init__(**params)
@@ -687,9 +640,8 @@ class ModelViewer(Viewer):
     def _ensure_built(self) -> None:
         """Build the tab menu and tab contents and mount them in the container.
 
-        Idempotent: the build runs at most once, guarded by ``_built``, so it
-        is safe to call from either standalone construction or a parent viewer.
-        Initial frontend loading is owned by the surrounding readiness gate.
+        Idempotent: the build runs at most once, so it is safe to call from either
+        standalone construction or a parent viewer.
         """
         if self._built:
             return
@@ -767,16 +719,10 @@ class ModelViewer(Viewer):
     def _rebuild_dynamic_tabs(self) -> None:
         """Rebuild the tabs whose content reflects the (reloaded) model.
 
-        Every tab's content is a snapshot of the model or tokenizer taken when
-        it was built, so reloading either (from an edited configuration) can
-        make any tab stale: the *Model* and *Architecture* tabs reflect the
-        model's statistics and module hierarchy; the *Config* and *Tokenizer
-        Config* editors reflect the respective configurations (which
-        ``transformers`` may normalize during reconstruction); and the
-        *Tokenizer* and *Vocabulary* tabs reflect the tokenizer's tokens and
-        settings. Since a reload may originate from either side and rebuilding
-        is cheap, all tabs are rebuilt from scratch and swapped into their
-        stable wrapper columns so the displayed information stays consistent.
+        Every tab's content is a snapshot of the model or tokenizer taken when it
+        was built, so reloading either (from an edited configuration) can make any
+        tab stale. All tabs are therefore rebuilt, so the displayed information
+        stays consistent.
         """
         # The container's loading overlay is managed by the (async) caller that
         # triggers the rebuild (e.g. the reload handler), so it stays up across
@@ -796,11 +742,10 @@ class ModelViewer(Viewer):
     def _build_model_tab(self) -> pn.viewable.Viewable:
         """Build the *Model* tab with general information and statistics.
 
-        The tab is organized into cards: a row of headline statistics rendered
-        with :class:`~panel.indicators.Number`, followed by cards holding the
-        textual details for the model and its architecture. All cards live in a
-        :class:`~panel.layout.FlexBox` so the layout reflows to fit the
-        available width.
+        The tab is organized into cards: a heading naming the model's source
+        (linking to the Hugging Face Hub where applicable), a row of headline
+        statistics, and cards holding the textual details for the model and its
+        architecture. The layout reflows to fit the available width.
 
         Returns:
             A Panel layout summarizing the model.
@@ -954,9 +899,9 @@ class ModelViewer(Viewer):
     def _build_tokenizer_tab(self) -> pn.viewable.Viewable:
         """Build the *Tokenizer* tab with tokenizer details and the chat template.
 
-        The tab shows the tokenizer's basic information alongside an editable
-        :class:`~panel.widgets.CodeEditor` containing the chat (prompt) template.
-        Edits are written back onto the live tokenizer.
+        The tab shows the tokenizer's basic information alongside an editable,
+        syntax-highlighted view of the chat (prompt) template. Edits are written
+        back onto the live tokenizer.
 
         Returns:
             A Panel layout describing the tokenizer.
@@ -1033,11 +978,9 @@ class ModelViewer(Viewer):
     def _build_architecture_tab(self) -> pn.viewable.Viewable:
         """Build the *Architecture* tab with a tree view of the model's modules.
 
-        The module hierarchy is rendered with a :class:`panel_material_ui.Tree`,
-        a Material UI tree view that provides proper expand/collapse behavior.
-        Each node's label shows the submodule's attribute name and class, and
-        its secondary text shows the module's one-line ``extra_repr``. A
-        per-node button links to the class's source on GitHub.
+        Each node's label shows the submodule's attribute name and class, with the
+        module's one-line description below it, and a button linking to the class's
+        source on GitHub.
 
         Returns:
             A Panel layout containing the module tree.
@@ -1096,10 +1039,10 @@ class ModelViewer(Viewer):
     ) -> pn.viewable.Viewable:
         """Build a tab with an editable JSON config and a reload control.
 
-        This factors out the shared layout of the *Config* and *Tokenizer
-        Config* tabs: an editable :class:`~panel.widgets.JSONEditor`, a warning
-        that some edits require a reload, and a button that rebuilds the
-        relevant object from the edited configuration.
+        This is the shared layout of the *Config* and *Tokenizer Config* tabs: an
+        editable JSON view of the configuration, a warning that some edits require
+        a reload, and a button that rebuilds the relevant object from the edited
+        configuration and refreshes the affected tabs.
 
         Args:
             value: The configuration dictionary to display in the editor.
@@ -1108,8 +1051,7 @@ class ModelViewer(Viewer):
             alert_text: The warning message shown above the editor.
             button_label: The label for the reload button.
             reload: Callback that rebuilds the underlying object from the edited
-                configuration. It is run with the button in its loading state,
-                followed by a refresh of the model-derived tabs.
+                configuration.
 
         Returns:
             A Panel layout containing the reload controls and the JSON editor.
@@ -1205,7 +1147,8 @@ class ModelViewer(Viewer):
         """Build the *Config* tab with an editable JSON view of the config.
 
         Returns:
-            A Panel layout containing a :class:`~panel.widgets.JSONEditor`.
+            A Panel layout containing the editable configuration and a button that
+                reloads the model from it.
         """
 
         def _update_config(new: dict[str, Any]) -> None:
@@ -1239,7 +1182,8 @@ class ModelViewer(Viewer):
         button that rebuilds the tokenizer from them.
 
         Returns:
-            A Panel layout containing a :class:`~panel.widgets.JSONEditor`.
+            A Panel layout containing the editable configuration and a button that
+                reloads the tokenizer from it.
         """
 
         def _update_tokenizer_config(new: dict[str, Any]) -> None:
@@ -1271,17 +1215,13 @@ class ModelViewer(Viewer):
     def _build_vocabulary_tab(self) -> pn.viewable.Viewable:
         """Build the *Vocabulary* tab with a read-only table of every token.
 
-        The tab renders the tokenizer's entire vocabulary in a
-        :class:`~panel.widgets.Tabulator`, one row per token id. Alongside the
-        id and token string, the columns expose the per-token
-        :class:`~tokenizers.AddedToken` flags (``special``, ``single_word``,
-        ``lstrip``, ``rstrip``, ``normalized``). Tokens that carry explicit
-        added-token metadata are populated from it; ordinary vocabulary tokens
-        fall back to the ``AddedToken`` defaults.
+        The tab renders the tokenizer's entire vocabulary, one row per token id.
+        Alongside the id and token string, the columns expose the per-token added
+        token flags (`special`, `single_word`, `lstrip`, `rstrip`, `normalized`),
+        and every column carries a header filter for quick lookup.
 
-        The table is read-only: base vocabulary tokens are owned by the
-        underlying model and have no supported in-place edit path, and the
-        added-token flags are surfaced purely for inspection.
+        The table is read-only: the vocabulary is owned by the underlying model,
+        and the flags are surfaced purely for inspection.
 
         Returns:
             A Panel layout containing the vocabulary table.
@@ -1408,15 +1348,13 @@ class ModelViewer(Viewer):
 
         Each indicator has a uniform fixed width, so that when two rows are
         stacked the items line up pairwise. The row wraps responsively, so on
-        narrow screens items flow onto additional lines rather than being cut
-        off.
+        narrow screens items flow onto additional lines rather than being cut off.
 
         Args:
-            stats: An iterable of ``(label, value, color)`` triples.
+            stats: An iterable of `(label, value, color)` triples.
 
         Returns:
-            A wrapping :class:`~panel.layout.FlexBox` of
-            :class:`~panel.indicators.Number` indicators.
+            A wrapping row of colored number indicators.
         """
         return pn.FlexBox(
             *[
@@ -1447,10 +1385,6 @@ class ModelViewer(Viewer):
     def _tab_container(*objects: Any) -> pn.viewable.Viewable:
         """Wrap a tab's contents in a consistently padded column.
 
-        All top-level cards are expected to use ``margin=(5, 10)``, so the
-        container adds a little extra space at the top to keep the contents from
-        squashing against the tab strip, while keeping the left edges aligned.
-
         Args:
             *objects: The Panel objects making up the tab's contents.
 
@@ -1466,30 +1400,27 @@ class ModelViewer(Viewer):
     def _module_tree_item(
         self, module: Module, name: str | None = None, qualified_name: str = ""
     ) -> dict[str, Any]:
-        """Recursively build a :class:`panel_material_ui.Tree` item for a module.
+        """Recursively build a module's item in the architecture tree.
 
-        Consecutive children that form an ordered list (e.g. the entries of a
-        :class:`~torch.nn.ModuleList`) and are structurally identical -- same
-        class, same ``extra_repr``, and recursively identical subtrees -- are
-        aggregated into a single child item labeled with the index range they
-        span (e.g. ``"0-23"``), rather than rendered once per index. This keeps
-        long, homogeneous stacks (decoder layers, vision blocks, ...) readable;
-        see :func:`_aggregate_children`.
+        Consecutive children that are named by their position (e.g. the entries of
+        a [`ModuleList`][torch.nn.ModuleList]) and structurally identical are
+        aggregated into a single item labeled with the index range they span (e.g.
+        `"0-23"`), rather than shown once per index. This keeps long, homogeneous
+        stacks (decoder layers, vision blocks, ...) readable.
 
         Args:
             module: The module to render.
-            name: The name under which the module appears in its parent, or
-                ``None`` for the root module.
+            name: The name under which the module appears in its parent, or `None`
+                for the root module.
             qualified_name: The dotted path from the root to this module, used as
                 the item's stable unique id.
 
         Returns:
-            A tree-item dictionary with a stable ``id`` (the module's qualified
-            path), a ``label`` (the module's name and class, or an aggregated
-            index range and class when several identical children were
-            collapsed), optional ``secondary`` text (its one-line
-            ``extra_repr``), a ``source`` button linking to GitHub, and nested
-            ``items`` for its child modules.
+            A tree-item dictionary carrying the module's id, its label (the
+                module's name and class, or an aggregated index range and class
+                when several identical children were collapsed), its one-line
+                description, a button linking to its source on GitHub, and nested
+                items for its child modules.
         """
         module_class = type(module)
         class_name = module_class.__name__
@@ -1553,11 +1484,11 @@ class ModelViewer(Viewer):
         """Render label/value pairs as a neatly aligned definition list.
 
         Each row places a bold label on the left and its value (which may itself
-        contain Markdown, e.g. links) on the right, with the columns aligned via
-        a flex layout so the values line up regardless of label length.
+        contain Markdown, e.g. links) on the right, with the values aligned
+        regardless of label length.
 
         Args:
-            rows: An iterable of ``(label, value)`` pairs.
+            rows: An iterable of `(label, value)` pairs.
 
         Returns:
             A Panel column containing one aligned row per pair.
@@ -1587,18 +1518,20 @@ class ModelViewer(Viewer):
         """Return the Panel object used to render this viewer.
 
         Returns:
-            The renderable Panel layout for the model summary: a Material tab
-            menu above the content of the currently selected tab.
+            The renderable Panel layout for the model summary: a tab menu above
+                the content of the currently selected tab.
         """
         return self._gate or self._container
 
 
 class ModelsViewer(Viewer):
-    """A Panel viewer that renders a :class:`Models` collection.
+    """A Panel viewer that renders a collection of models.
 
-    The viewer shows a :class:`panel_material_ui.Select` above a
-    :class:`ModelViewer`. The select switches between the wrapped models, and
-    the ``ModelViewer`` below it displays whichever model is currently selected.
+    The viewer shows a model selector above a
+    [`ModelViewer`][lophius.models_ui.ModelViewer]. The selector switches between
+    the wrapped models, and the viewer below it displays whichever model is
+    currently selected. Each model's viewer keeps its own state (active tab,
+    unsaved configuration edits, and any reloads) across switching.
 
     Attributes:
         models: The model collection being displayed.
@@ -1611,7 +1544,8 @@ class ModelsViewer(Viewer):
 
         Args:
             models: The model collection to display.
-            **params: Additional parameters forwarded to the Panel ``Viewer``.
+            **params: Additional parameters forwarded to the Panel
+                [`Viewer`][panel.viewable.Viewer].
         """
         self.models = models
         super().__init__(**params)
@@ -1704,6 +1638,7 @@ class ModelsViewer(Viewer):
 
         Returns:
             The renderable Panel layout: a model selector above the
-            :class:`ModelViewer` for the currently selected model.
+                [`ModelViewer`][lophius.models_ui.ModelViewer] for the currently
+                selected model.
         """
         return self._gate

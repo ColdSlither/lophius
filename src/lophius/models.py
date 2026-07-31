@@ -1,6 +1,16 @@
 # SPDX-License-Identifier: AGPL-3.0-or-later
 # Copyright (C) 2026  Philipp Emanuel Weidmann <pew@worldwidemann.com> + contributors
 
+"""Loading, inspecting, and generating with language models.
+
+This module defines [`Model`][lophius.models.Model], a wrapper around a Hugging
+Face causal or multimodal language model and its tokenizer that exposes the
+model's architecture, size, and configuration through a single flat set of
+properties, and generates completions that capture the model's internal signals.
+[`Models`][lophius.models.Models] is the corresponding collection, which applies
+the same operations to several models at once so their results can be compared.
+"""
+
 from __future__ import annotations
 
 import copy
@@ -42,12 +52,12 @@ from .shared import _SEED, _free_memory, _is_oom_error
 
 if TYPE_CHECKING:
     # Imported for annotations only. At runtime ``generate`` imports these
-    # lazily from ``outputs`` (which imports :class:`Model` from this module),
+    # lazily from ``outputs`` (which imports ``Model`` from this module),
     # so a top-level import here would create a circular import.
     from .outputs import Generation, Output, Outputs
 
 # Substrings used to heuristically classify modules by their role. These two
-# are used by :class:`Model` itself (to enumerate attention and normalization
+# are used by ``Model`` itself (to enumerate attention and normalization
 # classes); the remaining role hints and the classification table they feed
 # live in ``models_ui`` alongside the UI that consumes them.
 _ATTENTION_NAME_HINTS: tuple[str, ...] = ("attention", "attn")
@@ -57,16 +67,14 @@ _NORM_NAME_HINTS: tuple[str, ...] = ("norm", "layernorm", "rmsnorm")
 def _has_vision_config(config: PretrainedConfig | dict[str, Any]) -> bool:
     """Determine whether a configuration declares a vision sub-configuration.
 
-    Works uniformly on both a raw configuration dictionary (as returned by
-    :meth:`PretrainedConfig.get_config_dict`) and a live
-    :class:`~transformers.PretrainedConfig` object, so that the model-class
-    selection and the :attr:`Model.is_multimodal` property stay consistent.
+    Accepts both a raw configuration dictionary and a live
+    [`PretrainedConfig`][transformers.PretrainedConfig] object.
 
     Args:
         config: A configuration dictionary or object.
 
     Returns:
-        ``True`` if the configuration contains a ``vision_config``.
+        `True` if the configuration contains a `vision_config`.
     """
     if isinstance(config, dict):
         return "vision_config" in config
@@ -76,18 +84,16 @@ def _has_vision_config(config: PretrainedConfig | dict[str, Any]) -> bool:
 def _model_class(
     pretrained_model_name_or_path: str | os.PathLike[str],
 ) -> type[AutoModelForImageTextToText] | type[AutoModelForCausalLM]:
-    """Determine the appropriate ``AutoModel`` class for a pretrained model.
-
-    The decision is based on whether the model's configuration declares a vision
-    component, in which case an image-text-to-text class is required.
+    """Determine the appropriate `AutoModel` class for a pretrained model.
 
     Args:
         pretrained_model_name_or_path: A model identifier on the Hugging Face Hub
             or a path to a local directory containing the model configuration.
 
     Returns:
-        ``AutoModelForImageTextToText`` if the configuration contains a vision
-        sub-configuration, otherwise ``AutoModelForCausalLM``.
+        [`AutoModelForImageTextToText`][transformers.AutoModelForImageTextToText]
+            if the configuration contains a vision sub-configuration, otherwise
+            [`AutoModelForCausalLM`][transformers.AutoModelForCausalLM].
     """
     # ``get_config_dict`` returns a ``(config_dict, unused_kwargs)`` tuple; only
     # the config dictionary itself is relevant for detecting a vision component.
@@ -109,30 +115,24 @@ _DEFAULT_PROMPT_GROUP = ""
 def _normalize_prompts(
     prompts: str | list[str] | Prompts | dict[str, str | list[str] | Prompts],
 ) -> list[tuple[str, str]]:
-    """Flatten a prompts specification into ``(group, prompt)`` pairs.
-
-    Accepts the several forms of the ``generate`` ``prompts`` argument and
-    reduces them all to a flat list of ``(group_label, prompt_text)`` pairs, so
-    the generation machinery downstream can treat every case uniformly while the
-    group labels are preserved for later faceting in the viewer.
+    """Flatten a prompts specification into `(group, prompt)` pairs.
 
     The ungrouped forms (a single string, a list of strings, or a
-    :class:`Prompts`) are assigned to a single implicit group. The ``dict`` form
-    maps an explicit label to each group. In every case a :class:`Prompts`
-    contributes only its *active* prompts (iterating it yields those), which is
-    the point of its active flag.
+    [`Prompts`][lophius.prompts.Prompts]) are assigned to a single implicit
+    group. The `dict` form maps an explicit label to each group. In every case a
+    [`Prompts`][lophius.prompts.Prompts] contributes only its *active* prompts.
 
     Args:
         prompts: The prompts to generate for, in any accepted form.
 
     Returns:
-        A list of ``(group_label, prompt_text)`` pairs, in group order and, for
-        each group, in prompt order. The group label is the empty string for the
-        ungrouped forms.
+        A list of `(group_label, prompt_text)` pairs, in group order and, for
+            each group, in prompt order. The group label is the empty string for
+            the ungrouped forms.
 
     Raises:
-        TypeError: If ``prompts`` (or a ``dict`` value) is not one of the
-            accepted forms.
+        TypeError: If `prompts` (or a `dict` value) is not one of the accepted
+            forms.
         ValueError: If no prompts are given, or all prompts are empty/inactive.
     """
     # Normalize to a list of ``(label, group)`` entries. The ungrouped forms
@@ -188,16 +188,17 @@ class Model:
     summarize the model's architecture, size, and configuration. These
     properties are intended to surface the information a researcher most
     commonly wants when working with a language model, without having to dig
-    through the underlying ``transformers`` objects.
+    through the underlying `transformers` objects.
 
     Attributes:
         model: The loaded Hugging Face model.
         tokenizer: The tokenizer associated with the model.
         source: The identifier or path the model was loaded from.
         model_kwargs: The keyword arguments passed to the model loader,
-            reapplied on every :meth:`reload`.
+            reapplied on every [`reload`][lophius.models.Model.reload].
         tokenizer_kwargs: The keyword arguments passed to the tokenizer loader,
-            reapplied on every :meth:`reload_tokenizer`.
+            reapplied on every
+            [`reload_tokenizer`][lophius.models.Model.reload_tokenizer].
     """
 
     model: PreTrainedModel
@@ -215,24 +216,29 @@ class Model:
         """Load a pretrained model and its tokenizer.
 
         The model is loaded with automatic dtype selection and device placement,
-        unless ``dtype`` and/or ``device_map`` are provided explicitly via
-        ``model_kwargs``. The tokenizer is configured for decoder-only
-        generation by ensuring a pad token exists and enabling left-padding.
+        unless `dtype` and/or `device_map` are provided explicitly via
+        `model_kwargs`. The tokenizer is configured for decoder-only generation
+        by ensuring a pad token exists and enabling left-padding.
 
         The supplied keyword arguments are remembered and reapplied whenever the
-        model or tokenizer is rebuilt (see :meth:`reload` and
-        :meth:`reload_tokenizer`), so any custom loading behavior is preserved
-        across reloads.
+        model or tokenizer is rebuilt (see [`reload`][lophius.models.Model.reload]
+        and [`reload_tokenizer`][lophius.models.Model.reload_tokenizer]), so any
+        custom loading behavior is preserved across reloads.
 
         Args:
             pretrained_model_name_or_path: A model identifier on the Hugging Face
                 Hub or a path to a local directory containing the model.
             model_kwargs: Optional keyword arguments forwarded to the model's
-                ``from_pretrained``. Any keys given here override the defaults;
-                in particular, the automatic ``dtype``/``device_map`` selection
+                `from_pretrained`. Any keys given here override the defaults;
+                in particular, the automatic `dtype`/`device_map` selection
                 is only applied for keys not present here.
             tokenizer_kwargs: Optional keyword arguments forwarded to the
-                tokenizer's ``from_pretrained``.
+                tokenizer's `from_pretrained`.
+
+        Raises:
+            ValueError: If no tokenizer could be loaded for the model, or the
+                tokenizer has neither a pad token nor an EOS token to use in its
+                place.
         """
         # Remember where the model came from (a Hub identifier or local path).
         self.source = os.fspath(pretrained_model_name_or_path)
@@ -265,13 +271,10 @@ class Model:
     def _model_load_kwargs(self) -> dict[str, Any]:
         """Build the keyword arguments for loading the model.
 
-        Starts from the automatic ``dtype``/``device_map`` defaults and layers
-        the caller-supplied :attr:`model_kwargs` on top, so an explicitly
-        provided ``dtype`` or ``device_map`` wins over the ``"auto"`` default
-        while every other custom argument is preserved.
-
         Returns:
-            The keyword arguments to pass to the model's ``from_pretrained``.
+            The keyword arguments to pass to the model's `from_pretrained`: the
+                automatic `dtype`/`device_map` defaults, overridden by the
+                caller-supplied `model_kwargs`.
         """
         # Automatic dtype selection and device placement, used only for keys the
         # caller did not override in ``model_kwargs``.
@@ -283,8 +286,11 @@ class Model:
         """Configure the tokenizer for decoder-only generation.
 
         Ensures a pad token exists (falling back to the EOS token) and enables
-        left-padding. Shared by initial loading and tokenizer reloading so a
-        freshly rebuilt tokenizer is set up identically.
+        left-padding.
+
+        Raises:
+            ValueError: If the tokenizer has neither a pad token nor an EOS token
+                to use in its place.
         """
         # Fallback for tokenizers that don't declare a special pad token: reuse
         # the EOS token. If there is no EOS token either we can't construct a
@@ -309,16 +315,15 @@ class Model:
 
         Many configuration options are consumed only once, when the model is
         constructed, to determine the shapes of its weight tensors and other
-        structural properties. Editing the live :attr:`config` object therefore
-        has no effect on an already-instantiated model. This method
-        re-instantiates the model from :attr:`source`, passing the (possibly
-        edited) configuration object, so that such construction-time options
-        take effect.
+        structural properties. Editing the live
+        [`config`][lophius.models.Model.config] object therefore has no effect on
+        an already-instantiated model. This method re-instantiates the model from
+        `source`, applying the (possibly edited) configuration, so that such
+        construction-time options take effect.
 
-        Weights are reloaded from ``source`` and matched against the new
-        architecture; any tensors whose shapes no longer match the edited
-        configuration are freshly initialized rather than causing a load error,
-        so that dimensional changes are applied instead of rejected.
+        Weights whose shapes no longer match the edited configuration are freshly
+        initialized rather than causing a load error, so that dimensional changes
+        are applied instead of rejected.
 
         The tokenizer is left untouched, as it is unaffected by the model
         configuration.
@@ -342,12 +347,17 @@ class Model:
         """Rebuild the tokenizer from its source using the current config.
 
         Like model options, most tokenizer options are consumed only when the
-        tokenizer is constructed, so editing the live :attr:`tokenizer_config`
-        has no effect on an already-instantiated tokenizer. This method
-        re-instantiates the tokenizer from :attr:`source`, passing the
-        (possibly edited) construction keyword arguments as overrides, so that
-        such options take effect. The rebuilt tokenizer is re-configured for
-        decoder-only generation exactly as on initial load.
+        tokenizer is constructed, so editing the live
+        [`tokenizer_config`][lophius.models.Model.tokenizer_config] has no effect
+        on an already-instantiated tokenizer. This method re-instantiates the
+        tokenizer from `source`, applying the (possibly edited) construction
+        keyword arguments, so that such options take effect.
+        The rebuilt tokenizer is configured for decoder-only generation exactly as
+        on initial load.
+
+        Raises:
+            ValueError: If no tokenizer could be loaded, or the rebuilt tokenizer
+                has neither a pad token nor an EOS token to use in its place.
         """
         # Capture the current (edited) construction kwargs before the tokenizer
         # is superseded, and pass them as overrides so edits take effect. Any
@@ -373,33 +383,29 @@ class Model:
     ) -> Iterator[str]:
         """Stream a chat response to a conversation, token by token.
 
-        The conversation is rendered into a prompt using the tokenizer's chat
-        template (with a generation prompt appended), tokenized, and fed to the
-        model's :meth:`~transformers.GenerationMixin.generate`. Generation runs
-        on a background thread while a
-        :class:`~transformers.TextIteratorStreamer` yields the newly generated
-        text as it is produced, so callers can display the reply as it streams
-        rather than waiting for it to complete.
+        The conversation is formatted with the tokenizer's chat template and
+        completed by the model, which continues as the assistant. The reply is
+        yielded as it is produced, so callers can display it as it streams rather
+        than waiting for it to complete.
 
         Args:
             messages: The conversation so far, as a list of
-                ``{"role": ..., "content": ...}`` dictionaries in the format
-                accepted by :meth:`~transformers.PreTrainedTokenizer.apply_chat_template`.
+                `{"role": ..., "content": ...}` dictionaries in the format
+                accepted by the tokenizer's `apply_chat_template`.
             system_prompt: An optional system prompt to prepend to the
-                conversation as a leading ``system`` message. Ignored when empty
-                or ``None``.
+                conversation as a leading `system` message. Ignored when empty
+                or `None`.
             max_context_tokens: An optional cap on the number of prompt tokens.
                 When the rendered prompt is longer, the oldest conversation
                 messages are dropped (keeping any system prompt) until it fits.
-                Ignored when ``None``.
+                Ignored when `None`.
             generation_kwargs: Optional keyword arguments forwarded to
-                ``generate`` (e.g. ``max_new_tokens`` or ``temperature``). A
-                default ``max_new_tokens`` is applied only when not overridden
-                here.
+                `generate` (e.g. `max_new_tokens` or `temperature`). A default
+                `max_new_tokens` is applied only when not overridden here.
 
         Yields:
             Successive chunks of newly generated text. Concatenating every
-            yielded chunk reconstructs the full reply.
+                yielded chunk reconstructs the full reply.
 
         Raises:
             ValueError: If the tokenizer does not define a chat template, so the
@@ -468,11 +474,7 @@ class Model:
     ) -> list[dict[str, str]]:
         """Drop the oldest messages so the rendered prompt fits a token budget.
 
-        The conversation is repeatedly re-rendered with the chat template (the
-        only faithful measure of the prompt length, since the template adds
-        control tokens around each message) and, while it exceeds
-        ``max_context_tokens``, the oldest droppable message is removed. The
-        first ``keep_leading`` messages are never dropped, which is used to
+        The first `keep_leading` messages are never dropped, which is used to
         preserve a leading system prompt.
 
         Args:
@@ -481,8 +483,9 @@ class Model:
             keep_leading: The number of leading messages to always keep.
 
         Returns:
-            The (possibly shortened) conversation. At least the ``keep_leading``
-            messages are always returned, even if they alone exceed the budget.
+            The (possibly shortened) conversation. At least the `keep_leading`
+                messages are always returned, even if they alone exceed the
+                budget.
         """
         conversation = list(conversation)
         while len(conversation) > keep_leading and (
@@ -500,21 +503,20 @@ class Model:
     ) -> list[dict[str, str]]:
         """Assemble the conversation fed to the chat template.
 
-        Shared by :meth:`stream_chat` and :meth:`generate`: a leading ``system``
-        message is prepended when a system prompt is given, and the oldest turns
-        are dropped (never the system prompt) until the rendered prompt fits
-        ``max_context_tokens``.
+        A leading `system` message is prepended when a system prompt is given, and
+        the oldest turns are dropped (never the system prompt) until the rendered
+        prompt fits `max_context_tokens`.
 
         Args:
             messages: The conversation so far, oldest first.
             system_prompt: An optional leading system prompt. Ignored when empty
-                or ``None``.
+                or `None`.
             max_context_tokens: An optional cap on the number of prompt tokens.
-                Ignored when ``None``.
+                Ignored when `None`.
 
         Returns:
             The (possibly truncated) conversation, with any system prompt
-            prepended.
+                prepended.
 
         Raises:
             ValueError: If the tokenizer does not define a chat template, so the
@@ -552,9 +554,8 @@ class Model:
             conversation: The messages to render, oldest first.
 
         Returns:
-            The number of tokens in the prompt produced by the chat template
-            with a generation prompt appended, matching what :meth:`stream_chat`
-            feeds to the model.
+            The number of tokens in the prompt the model is fed for this
+                conversation.
         """
         token_ids = cast(
             list[int],
@@ -578,11 +579,12 @@ class Model:
         show_progress: bool = True,
         top_logits: int = 100,
     ) -> Output:
-        """Alias for :meth:`generate`, so a model can be called directly.
+        """Alias for `generate`, so a model can be called directly.
 
-        Calling ``model(prompts, ...)`` is exactly equivalent to
-        ``model.generate(prompts, ...)``; see :meth:`generate` for the full
-        description of the arguments and the returned :class:`Output`.
+        Calling `model(prompts, ...)` is exactly equivalent to
+        `model.generate(prompts, ...)`; see
+        [`generate`][lophius.models.Model.generate] for the full description of
+        the arguments and the returned [`Output`][lophius.outputs.Output].
         """
         return self.generate(
             prompts,
@@ -610,67 +612,57 @@ class Model:
     ) -> Output:
         """Generate completions for one or many prompts, capturing internals.
 
-        Every prompt is wrapped as a single user turn, rendered with the chat
-        template (optionally behind a shared ``system_prompt``), and completed
-        by the model. Unlike :meth:`stream_chat`, this runs to completion (no
-        streaming) and returns a rich :class:`Output` that pairs each prompt
-        with its completion and, when requested, the internal signals produced
-        along the way (logits, hidden states, and attentions).
+        Every prompt is wrapped as a single user turn, formatted with the chat
+        template (optionally behind a shared `system_prompt`), and completed by
+        the model. Unlike [`stream_chat`][lophius.models.Model.stream_chat], this
+        runs to completion (no streaming) and returns a rich
+        [`Output`][lophius.outputs.Output] that pairs each prompt with its
+        completion and, when requested, the internal signals produced along the
+        way (logits, hidden states, and attentions).
 
         Prompts may be given as a single string, a list of strings, a
-        :class:`Prompts` (only its active prompts are used), or a ``dict``
-        mapping group labels to any of those. The group labels are retained in
-        the :class:`Output` so the viewer can distinguish prompt groups.
+        [`Prompts`][lophius.prompts.Prompts] (only its active prompts are used),
+        or a `dict` mapping group labels to any of those. The group labels are
+        retained in the [`Output`][lophius.outputs.Output], which makes it
+        possible to tell prompt groups apart when analyzing the results.
 
-        Prompts are processed in batches. Unless a ``batch_size`` is given
-        explicitly, the batch size is discovered automatically: the prompts are
-        split into as few batches as keep the (balanced) batch size sensible,
-        and the batch count is increased -- shrinking every batch evenly -- only
-        when a batch runs out of memory, down to a batch of one. Splitting into
-        equal batches (rather than a large first batch and a small remainder)
-        avoids an oversized batch becoming compute-bound and slowing the whole
-        run (see :meth:`_auto_batched_generate`).
-
-        Hidden states and attentions come entirely from the prefill step (the
-        forward pass over the prompt), so when either is requested they are
-        captured in a separate pass capped at a single new token. Capturing them
-        during the full-length completion instead would retain a tensor for
-        every generated position and almost certainly exhaust memory. Logits, by
-        contrast, are captured during the main completion, as they are needed
-        for every generated token.
+        Generation is deterministic: a fixed seed is applied regardless of the
+        chosen sampling parameters, so a run can be reproduced exactly (for a
+        given batch size).
 
         Args:
             prompts: The prompts to generate for, in any of the forms above.
             system_prompt: An optional system prompt prepended to every prompt.
             return_logits: Whether to capture per-step logits (truncated to the
-                top ``top_logits`` tokens), over the whole completion. On by
+                top `top_logits` tokens), over the whole completion. On by
                 default: the truncation makes this cheap.
             return_hidden_states: Whether to capture the first-token hidden
-                states, from a separate single-token prefill pass.
+                states.
             return_attentions: Whether to capture the prompt's attention
-                weights, from a separate single-token prefill pass. This forces
-                the eager attention implementation, which is slower and more
-                memory-hungry, since the fused kernels do not expose their
-                weights.
-            batch_size: An explicit batch size. When ``None`` (the default) the
-                batch size is discovered automatically.
+                weights. This forces the eager attention implementation, which is
+                slower and more memory-hungry, since the fused kernels do not
+                expose their weights.
+            batch_size: An explicit batch size. When `None` (the default) a
+                usable batch size is discovered automatically, backing off
+                whenever a batch runs out of memory.
             generation_kwargs: Optional keyword arguments forwarded to
-                ``generate`` (e.g. ``max_new_tokens`` or ``temperature``). A
-                default ``max_new_tokens`` is applied only when not overridden.
+                `generate` (e.g. `max_new_tokens` or `temperature`). A default
+                `max_new_tokens` is applied only when not overridden.
             show_progress: Whether to display a progress bar over the prompts.
             top_logits: The number of highest-logit tokens to keep per generated
-                position when capturing logits. The full vocabulary is truncated
-                to this many, keeping the captured logits small enough that
-                capturing them by default is practical.
+                position when capturing logits. Truncating the full vocabulary to
+                this many keeps the captured logits small enough that capturing
+                them by default is practical.
 
         Returns:
-            An :class:`Output` holding this model, the resolved generation
-            settings, and one :class:`Generation` per prompt.
+            An [`Output`][lophius.outputs.Output] holding this model, the
+                resolved generation settings, and one
+                [`Generation`][lophius.outputs.Generation] per prompt.
 
         Raises:
-            ValueError: If no prompts are given, if ``batch_size`` is not
-                positive, if ``top_logits`` is not positive, if the tokenizer
-                does not left-pad, or if the tokenizer has no chat template.
+            ValueError: If no prompts are given, if `batch_size` is not positive,
+                if `top_logits` is not positive, if the tokenizer does not
+                left-pad, or if the tokenizer has no chat template.
         """
         # Imported lazily to break the circular import: ``outputs`` imports
         # ``Model`` from this module for its stored reference and annotations.
@@ -798,26 +790,25 @@ class Model:
     ) -> tuple[list[Generation], int]:
         """Run one generation pass over all prompts, batched.
 
-        Wraps the batch dispatch shared by the two passes of :meth:`generate`:
-        an explicit ``batch_size`` is honored literally (fixed-size chunks, no
-        search), while ``None`` triggers the automatic balanced-batch search.
-        Eager attention is enabled for the duration only when attentions are
-        being captured, so the fast attention implementation is kept otherwise.
+        An explicit `batch_size` is honored literally, while `None` discovers a
+        usable one automatically.
 
         Args:
-            pairs: The ``(group, prompt)`` pairs to generate for.
+            pairs: The `(group, prompt)` pairs to generate for.
             system_prompt: An optional system prompt prepended to every prompt.
             return_logits: Whether to capture logits.
             return_hidden_states: Whether to capture hidden states.
             return_attentions: Whether to capture attentions.
-            generation_kwargs: The resolved keyword arguments for ``generate``.
+            generation_kwargs: The resolved keyword arguments for `generate`.
+            batch_size: An explicit batch size, or `None` to discover one.
             show_progress: Whether to display a progress bar over the prompts.
             top_logits: The number of highest-logit tokens to keep per position
                 when capturing logits.
 
         Returns:
-            A ``(generations, batch_size)`` tuple: one :class:`Generation` per
-            prompt and the batch size used.
+            A `(generations, batch_size)` tuple: one
+                [`Generation`][lophius.outputs.Generation] per prompt and the
+                batch size used.
         """
         with self._eager_attention(return_attentions):
             if batch_size is not None:
@@ -849,11 +840,9 @@ class Model:
         """Temporarily switch to eager attention when capturing attentions.
 
         The fused attention kernels (SDPA, flash attention) do not return their
-        weights, so capturing attentions requires the eager implementation. This
-        context manager sets it for the duration of a capturing run and restores
-        the original implementation afterwards, so the model's normal (faster)
-        implementation is left in place for everything else. It is a no-op when
-        ``enabled`` is false.
+        weights, so capturing attentions requires the eager implementation. The
+        original implementation is restored afterwards, so the model's normal
+        (faster) implementation is left in place for everything else.
 
         Args:
             enabled: Whether to switch to eager attention. When false the
@@ -861,7 +850,7 @@ class Model:
                 implementation untouched.
 
         Yields:
-            Nothing; the switch is active for the duration of the ``with`` body.
+            Nothing; the switch is active for the duration of the `with` body.
         """
         if not enabled:
             yield
@@ -892,34 +881,25 @@ class Model:
     ) -> tuple[list[Generation], int]:
         """Generate for every prompt, discovering a usable batch size.
 
-        The search is parameterized by ``k``, the *number of batches*, rather
-        than the batch size directly. For a given ``k`` every batch is the
-        *balanced* size ``ceil(num_prompts / k)``, so no single batch is
-        needlessly larger than the rest -- an unbalanced split (e.g. 64 + 36 for
-        100 prompts) risks making the oversized first batch compute-bound and
-        thus slower overall than a balanced one (50 + 50) with the same batch
-        count. Fewer batches means less overhead, so it starts from the smallest
-        ``k`` whose balanced size is sensible, attempts a full pass at that
-        size, and -- only on an out-of-memory error -- increases ``k`` by one
-        (shrinking every batch) and retries the whole pass. Because every batch
-        in a pass is the same balanced size, the first batch is representative,
-        so a pass that clears its first batch clears them all; the search
-        therefore settles quickly.
+        The prompts are split into equal batches, as few as keep the batch size
+        sensible. Only when a batch runs out of memory are the batches made
+        smaller and the whole pass retried, down to a batch of one.
 
         Args:
-            pairs: The ``(group, prompt)`` pairs to generate for.
+            pairs: The `(group, prompt)` pairs to generate for.
             system_prompt: An optional system prompt prepended to every prompt.
             return_logits: Whether to capture logits.
             return_hidden_states: Whether to capture hidden states.
             return_attentions: Whether to capture attentions.
-            generation_kwargs: The resolved keyword arguments for ``generate``.
+            generation_kwargs: The resolved keyword arguments for `generate`.
             show_progress: Whether to display a progress bar over the prompts.
             top_logits: The number of highest-logit tokens to keep per position
                 when capturing logits.
 
         Returns:
-            A ``(generations, batch_size)`` tuple: one :class:`Generation` per
-            prompt and the balanced batch size that succeeded.
+            A `(generations, batch_size)` tuple: one
+                [`Generation`][lophius.outputs.Generation] per prompt and the
+                batch size that succeeded.
 
         Raises:
             torch.cuda.OutOfMemoryError: If even a single-prompt batch exhausts
@@ -971,25 +951,22 @@ class Model:
     ) -> list[Generation]:
         """Run one full pass over the prompts in fixed-size batches.
 
-        The prompts are processed in consecutive chunks of ``batch_size`` (the
-        last chunk may be smaller). Any out-of-memory error is left to
-        propagate so the caller's search can back off; a fresh progress bar
-        spans the pass, so a retried pass simply starts a new bar.
+        Any out-of-memory error is left to propagate so the caller can back off.
 
         Args:
-            pairs: The ``(group, prompt)`` pairs to generate for.
+            pairs: The `(group, prompt)` pairs to generate for.
             batch_size: The number of prompts per batch.
             system_prompt: An optional system prompt prepended to every prompt.
             return_logits: Whether to capture logits.
             return_hidden_states: Whether to capture hidden states.
             return_attentions: Whether to capture attentions.
-            generation_kwargs: The resolved keyword arguments for ``generate``.
+            generation_kwargs: The resolved keyword arguments for `generate`.
             show_progress: Whether to display a progress bar over the prompts.
             top_logits: The number of highest-logit tokens to keep per position
                 when capturing logits.
 
         Returns:
-            One :class:`Generation` per prompt, in order.
+            One [`Generation`][lophius.outputs.Generation] per prompt, in order.
         """
         generations: list[Generation] = []
         progress = tqdm(
@@ -1028,26 +1005,21 @@ class Model:
         generation_kwargs: dict[str, Any],
         top_logits: int,
     ) -> list[Generation]:
-        """Run generation for a single batch and slice the results per prompt.
-
-        Each prompt is wrapped as a lone user turn and rendered with the chat
-        template; the batch is left-padded (as the tokenizer is configured) and
-        generated in one call with ``return_dict_in_generate`` so the requested
-        internals come back alongside the sequences. The batched result is then
-        split into one :class:`Generation` per prompt.
+        """Run generation for a single batch and split the results per prompt.
 
         Args:
-            batch: The ``(group, prompt)`` pairs to generate for.
+            batch: The `(group, prompt)` pairs to generate for.
             system_prompt: An optional system prompt prepended to every prompt.
             return_logits: Whether to capture logits.
             return_hidden_states: Whether to capture hidden states.
             return_attentions: Whether to capture attentions.
-            generation_kwargs: The resolved keyword arguments for ``generate``.
+            generation_kwargs: The resolved keyword arguments for `generate`.
             top_logits: The number of highest-logit tokens to keep per position
                 when capturing logits.
 
         Returns:
-            One :class:`Generation` per prompt in ``batch``, in order.
+            One [`Generation`][lophius.outputs.Generation] per prompt in `batch`,
+                in order.
         """
         # Imported lazily to break the circular import (see ``generate``).
         from .outputs import Generation, _TopLogitsCapturer
@@ -1150,10 +1122,10 @@ class Model:
 
         For multimodal models the top-level configuration is a composite that
         nests the language model's configuration (which holds the attributes a
-        text-centric analysis cares about, such as ``num_attention_heads``)
-        under a sub-config, alongside e.g. a ``vision_config``. This property
-        resolves to that language sub-config, falling back to the top-level
-        configuration for text-only models.
+        text-centric analysis cares about, such as `num_attention_heads`) under a
+        sub-config, alongside e.g. a `vision_config`. This property resolves to
+        that language sub-config, falling back to the top-level configuration for
+        text-only models.
 
         Returns:
             The configuration object describing the language model.
@@ -1178,8 +1150,8 @@ class Model:
         component.
 
         Returns:
-            The :class:`~transformers.PreTrainedModel` representing the language
-            component.
+            The [`PreTrainedModel`][transformers.PreTrainedModel] representing the
+                language component.
         """
         # The language model is reached via dynamic submodule attribute lookup,
         # which types as a plain ``Module``; cast to its real ``PreTrainedModel``
@@ -1201,7 +1173,8 @@ class Model:
         models, where they live directly under the base model.
 
         Returns:
-            The ``ModuleList`` containing the model's decoder layers.
+            The [`ModuleList`][torch.nn.ModuleList] containing the model's decoder
+                layers.
         """
         # ``layers`` is reached via dynamic submodule attribute lookup, which
         # types as ``Tensor | Module``; cast to its real ``ModuleList`` type.
@@ -1214,7 +1187,7 @@ class Model:
 
     @property
     def model_class(self) -> type[PreTrainedModel]:
-        """The class of the underlying model (e.g. ``LlamaForCausalLM``)."""
+        """The class of the underlying model (e.g. `LlamaForCausalLM`)."""
         return type(self.model)
 
     @property
@@ -1227,8 +1200,8 @@ class Model:
         the architecture's composition.
 
         Returns:
-            A dictionary mapping each decoder layer class to the number of
-            layers of that class, sorted by descending count.
+            A dictionary mapping each decoder layer class to the number of layers
+                of that class, sorted by descending count.
         """
         counter: Counter[type[Module]] = Counter(type(layer) for layer in self.layers)
         return dict(counter.most_common())
@@ -1250,20 +1223,18 @@ class Model:
         """The indices of the decoder layers that contain an attention module.
 
         A layer is considered an attention layer when any of its submodules is
-        classified as attention (by the same name heuristic as
-        :attr:`attention_classes`). For a homogeneous model this is every layer;
-        for a hybrid model that interleaves attention with other block types
-        (e.g. gated-delta-net or Mamba layers) it is the subset that actually
-        attends.
+        classified as attention (by the same heuristic as
+        [`attention_classes`][lophius.models.Model.attention_classes]). For a
+        homogeneous model this is every layer; for a hybrid model that interleaves
+        attention with other block types (e.g. gated-delta-net or Mamba layers) it
+        is the subset that actually attends.
 
-        This is what maps the *compact* sequence of captured attentions (which
-        includes only the attention layers) back to their true layer positions,
-        so a hybrid model's attentions are labeled with their real layer
-        numbers rather than consecutive ones.
+        Captured attentions cover only the attention layers, so this is what maps
+        them back to their true layer positions.
 
         Returns:
             The zero-based indices of the attention-bearing decoder layers, in
-            layer order.
+                layer order.
         """
         indices: list[int] = []
         for index, layer in enumerate(self.layers):
@@ -1277,7 +1248,7 @@ class Model:
 
     @property
     def model_type(self) -> str | None:
-        """The model type string declared by the configuration (e.g. ``llama``)."""
+        """The model type string declared by the configuration (e.g. `llama`)."""
         return getattr(self.config, "model_type", None)
 
     @property
@@ -1286,8 +1257,8 @@ class Model:
 
         Returns:
             A dictionary whose keys are dot-separated module paths and whose
-            values are the corresponding :class:`torch.nn.Module` instances. The
-            root module is included under the empty-string key.
+                values are the corresponding [`Module`][torch.nn.Module]
+                instances. The root module is included under the empty-string key.
         """
         return dict(self.model.named_modules())
 
@@ -1301,8 +1272,8 @@ class Model:
         """A count of how often each module class appears in the model.
 
         Returns:
-            A dictionary mapping module classes to the number of module
-            instances of that class, sorted by descending count.
+            A dictionary mapping module classes to the number of module instances
+                of that class, sorted by descending count.
         """
         counter: Counter[type[Module]] = Counter(
             type(module) for module in self.model.modules()
@@ -1335,7 +1306,7 @@ class Model:
 
         Returns:
             A dictionary mapping each attention module class to the number of
-            instances of that class, sorted by descending count.
+                instances of that class, sorted by descending count.
         """
         counter: Counter[type[Module]] = Counter(
             module_class
@@ -1348,7 +1319,7 @@ class Model:
 
     @property
     def attention_implementation(self) -> str | None:
-        """The attention implementation in use (e.g. ``sdpa`` or ``eager``)."""
+        """The attention implementation in use (e.g. `sdpa` or `eager`)."""
         return getattr(self.config, "_attn_implementation", None)
 
     @property
@@ -1377,9 +1348,9 @@ class Model:
         as integer position-id or rotary-embedding index buffers.
 
         Returns:
-            A dictionary mapping each :class:`torch.dtype` present in the model
-            to the number of tensors (parameters and buffers) of that dtype,
-            sorted by descending count.
+            A dictionary mapping each [`dtype`][torch.dtype] present in the model
+                to the number of tensors (parameters and buffers) of that dtype,
+                sorted by descending count.
         """
         counter: Counter[torch.dtype] = Counter()
         for parameter in self.model.parameters():
@@ -1444,12 +1415,12 @@ class Model:
     def head_dim(self) -> int | None:
         """The dimensionality of each attention head.
 
-        Returns the explicitly declared ``head_dim`` if present, otherwise
-        derives it from the hidden size and number of attention heads when both
-        are available.
+        Returns the explicitly declared `head_dim` if present, otherwise derives
+        it from the hidden size and number of attention heads when both are
+        available.
 
         Returns:
-            The per-head dimensionality, or ``None`` if it cannot be determined.
+            The per-head dimensionality, or `None` if it cannot be determined.
         """
         head_dim = getattr(self.text_config, "head_dim", None)
         if head_dim is not None:
@@ -1473,11 +1444,11 @@ class Model:
         """The Hugging Face Hub URL the model was loaded from, if applicable.
 
         A source is considered a Hub repository identifier when it has the
-        ``namespace/name`` form and does not point at an existing local path.
+        `namespace/name` form and does not point at an existing local path.
 
         Returns:
-            The URL of the model's page on the Hugging Face Hub, or ``None`` if
-            the model was loaded from a local path.
+            The URL of the model's page on the Hugging Face Hub, or `None` if the
+                model was loaded from a local path.
         """
         # Local paths take precedence over Hub identifiers.
         if os.path.exists(self.source):
@@ -1492,22 +1463,22 @@ class Model:
 
     @property
     def tokenizer_class(self) -> type[PreTrainedTokenizerBase]:
-        """The class of the tokenizer (e.g. ``LlamaTokenizerFast``)."""
+        """The class of the tokenizer (e.g. `LlamaTokenizerFast`)."""
         return type(self.tokenizer)
 
     @property
     def tokenizer_config(self) -> dict[str, Any]:
         """The tokenizer's construction keyword arguments.
 
-        This is the tokenizer-side analogue of :attr:`config`: the keyword
-        arguments the tokenizer was instantiated with (its ``init_kwargs``),
-        which capture options such as ``model_max_length``,
-        ``clean_up_tokenization_spaces``, or special-token settings. It is the
-        configuration that :meth:`reload_tokenizer` re-applies.
+        This is the tokenizer-side analogue of
+        [`config`][lophius.models.Model.config]: the keyword arguments the
+        tokenizer was instantiated with, which capture options such as
+        `model_max_length`, `clean_up_tokenization_spaces`, or special-token
+        settings. It is the configuration that
+        [`reload_tokenizer`][lophius.models.Model.reload_tokenizer] re-applies.
 
-        Non-JSON-serializable values (chiefly ``AddedToken`` objects) are
-        converted to plain, serializable representations so the result can be
-        rendered and edited in a JSON view.
+        Every value is JSON-serializable, so the result can be rendered and
+        edited in a JSON view.
 
         Returns:
             A dictionary of the tokenizer's construction keyword arguments.
@@ -1525,8 +1496,8 @@ class Model:
         """The tokenizer's chat (prompt) template, if one is defined.
 
         Returns:
-            The Jinja chat template string used to format conversations, or
-            ``None`` if the tokenizer does not define one.
+            The Jinja chat template string used to format conversations, or `None`
+                if the tokenizer does not define one.
         """
         return getattr(self.tokenizer, "chat_template", None)
 
@@ -1552,7 +1523,8 @@ class Model:
             exclude: MIME types to exclude from the bundle.
 
         Returns:
-            The MIME bundle produced by the associated :class:`ModelViewer`.
+            The MIME bundle produced by the associated
+                [`ModelViewer`][lophius.models_ui.ModelViewer].
         """
         # Imported lazily to break the circular import: ``models_ui`` imports
         # ``Model`` from this module for its type annotations.
@@ -1561,8 +1533,8 @@ class Model:
         return ModelViewer(self)._repr_mimebundle_(include, exclude)
 
 
-# A single entry in the list accepted by :meth:`Models.__init__`. Each model may
-# be given as an already-constructed :class:`Model`, a bare
+# A single entry in the list accepted by ``Models.__init__``. Each model may be
+# given as an already-constructed ``Model``, a bare
 # ``pretrained_model_name_or_path`` (a string or path), or a dictionary carrying
 # that path alongside optional per-model ``model_kwargs`` and
 # ``tokenizer_kwargs``.
@@ -1572,13 +1544,14 @@ ModelSpec = (
 
 
 class Models:
-    """A wrapper around multiple :class:`Model` objects.
+    """A wrapper around multiple [`Model`][lophius.models.Model] objects.
 
-    A ``Models`` object holds a collection of models and exists to perform
-    actions on all of them at once. The models it wraps can be specified in a
-    mix of forms for convenience (see :meth:`__init__`): already-loaded
-    :class:`Model` instances are used as-is, while strings and dictionaries are
-    loaded into :class:`Model` instances on construction.
+    A `Models` object holds a collection of models and exists to perform actions
+    on all of them at once. The models it wraps can be specified in a mix of
+    forms for convenience (see below): already-loaded
+    [`Model`][lophius.models.Model] instances are used as-is,
+    while strings and dictionaries are loaded into
+    [`Model`][lophius.models.Model] instances on construction.
 
     Attributes:
         models: The wrapped models.
@@ -1594,34 +1567,36 @@ class Models:
     ) -> None:
         """Create a collection of models from a mixed list of specifications.
 
-        Each entry in ``models`` may be:
+        Each entry in `models` may be:
 
-        * A :class:`Model` instance, which is used as-is. Such an entry is
-          already loaded and carries its own keyword arguments, so the shared
-          ``model_kwargs``/``tokenizer_kwargs`` below do not apply to it.
-        * A ``pretrained_model_name_or_path`` (a string or path), which is
-          loaded into a :class:`Model` using the shared keyword arguments.
-        * A dictionary with a ``pretrained_model_name_or_path`` key and optional
-          ``model_kwargs`` and ``tokenizer_kwargs`` keys. The per-entry keyword
+        * A [`Model`][lophius.models.Model] instance, which is used as-is. Such
+          an entry is already loaded and carries its own keyword arguments, so
+          the shared `model_kwargs`/`tokenizer_kwargs` below do not apply to it.
+        * A `pretrained_model_name_or_path` (a string or path), which is loaded
+          into a [`Model`][lophius.models.Model] using the shared keyword
+          arguments.
+        * A dictionary with a `pretrained_model_name_or_path` key and optional
+          `model_kwargs` and `tokenizer_kwargs` keys. The per-entry keyword
           arguments are merged on top of the shared ones, so an entry can add to
           or override the shared defaults.
 
         Args:
             models: The models to wrap, in any combination of the forms above.
             model_kwargs: Optional keyword arguments applied to every entry that
-                is not already a :class:`Model`. For dictionary entries, these
-                are overridden by the entry's own ``model_kwargs``.
+                is not already a [`Model`][lophius.models.Model]. For dictionary
+                entries, these are overridden by the entry's own `model_kwargs`.
             tokenizer_kwargs: Optional keyword arguments applied to every entry
-                that is not already a :class:`Model`. For dictionary entries,
-                these are overridden by the entry's own ``tokenizer_kwargs``.
+                that is not already a [`Model`][lophius.models.Model]. For
+                dictionary entries, these are overridden by the entry's own
+                `tokenizer_kwargs`.
 
         Raises:
-            TypeError: If an entry is not a :class:`Model`, string, path, or
-                dictionary, or if a dictionary entry's
-                ``pretrained_model_name_or_path`` is not a string or path or its
-                ``model_kwargs``/``tokenizer_kwargs`` are not dictionaries.
-            ValueError: If ``models`` is empty, or if a dictionary entry lacks a
-                ``pretrained_model_name_or_path`` key.
+            TypeError: If an entry is not a [`Model`][lophius.models.Model],
+                string, path, or dictionary, or if a dictionary entry's
+                `pretrained_model_name_or_path` is not a string or path or its
+                `model_kwargs`/`tokenizer_kwargs` are not dictionaries.
+            ValueError: If `models` is empty, or if a dictionary entry lacks a
+                `pretrained_model_name_or_path` key.
         """
         # A ``Models`` collection is meaningless without any models to act on.
         if not models:
@@ -1716,26 +1691,29 @@ class Models:
     def __getitem__(self, index: int | slice | str) -> Model | Models:
         """Return the model(s) selected by an index, slice, or source.
 
-        Indexing with a single integer returns the corresponding :class:`Model`.
-        Indexing with a slice returns a new :class:`Models` holding the selected
-        models, which are reused as-is (not reloaded). Indexing with a string
-        selects models by their :attr:`Model.source`: a single match returns
-        that :class:`Model`, while multiple matches return a new :class:`Models`
-        holding all of them (in order). In every case the selected models are
-        reused as-is.
+        Indexing with a single integer returns the corresponding
+        [`Model`][lophius.models.Model]. Indexing with a slice returns a new
+        [`Models`][lophius.models.Models] holding the selected models, which are
+        reused as-is (not reloaded). Indexing with a string selects models by
+        their `source`: a single match returns that
+        [`Model`][lophius.models.Model], while multiple matches return a new
+        [`Models`][lophius.models.Models] holding all of them (in order). In
+        every case the selected models are reused as-is.
 
         Args:
             index: An integer index, a slice, or a source string.
 
         Returns:
-            The :class:`Model` at an integer index; a new :class:`Models` for a
-            slice; and, for a source string, the matching :class:`Model` (one
-            match) or a :class:`Models` of all matches (several).
+            The [`Model`][lophius.models.Model] at an integer index; a new
+                [`Models`][lophius.models.Models] for a slice; and, for a source
+                string, the matching [`Model`][lophius.models.Model] (one match)
+                or a [`Models`][lophius.models.Models] of all matches (several).
 
         Raises:
-            ValueError: If ``index`` is a slice that selects no models, since a
-                :class:`Models` collection must contain at least one model.
-            KeyError: If ``index`` is a source string that matches no model.
+            ValueError: If `index` is a slice that selects no models, since a
+                [`Models`][lophius.models.Models] collection must contain at
+                least one model.
+            KeyError: If `index` is a source string that matches no model.
         """
         if isinstance(index, slice):
             selected = self.models[index]
@@ -1781,11 +1759,12 @@ class Models:
         show_progress: bool = True,
         top_logits: int = 100,
     ) -> Outputs:
-        """Alias for :meth:`generate`, so a collection can be called directly.
+        """Alias for `generate`, so a collection can be called directly.
 
-        Calling ``models(prompts, ...)`` is exactly equivalent to
-        ``models.generate(prompts, ...)``; see :meth:`generate` for the full
-        description of the arguments and the returned :class:`Outputs`.
+        Calling `models(prompts, ...)` is exactly equivalent to
+        `models.generate(prompts, ...)`; see
+        [`generate`][lophius.models.Models.generate] for the full description of
+        the arguments and the returned [`Outputs`][lophius.outputs.Outputs].
         """
         return self.generate(
             prompts,
@@ -1813,32 +1792,34 @@ class Models:
     ) -> Outputs:
         """Generate for the same prompts with every wrapped model.
 
-        Each model runs :meth:`Model.generate` on the *same* prompts and
-        settings, so the resulting :class:`Outputs` collects one
-        :class:`Output` per model -- in :attr:`models` order -- all produced
-        with identical generation parameters, ready to be compared side by side
-        in the viewer. Every argument is forwarded unchanged to each model's
-        :meth:`Model.generate`; see it for their full description and the shape
-        of each :class:`Output`.
+        Each model runs [`Model.generate`][lophius.models.Model.generate] on the
+        *same* prompts and settings, so the resulting
+        [`Outputs`][lophius.outputs.Outputs] collects one
+        [`Output`][lophius.outputs.Output] per model, in `models` order, all
+        produced with identical generation parameters, ready to be compared side
+        by side. Every argument is forwarded unchanged to each model's
+        [`Model.generate`][lophius.models.Model.generate]; see it for their full
+        description and the shape of each [`Output`][lophius.outputs.Output].
 
         Args:
             prompts: The prompts to generate for, in any of the forms accepted
-                by :meth:`Model.generate`.
+                by [`Model.generate`][lophius.models.Model.generate].
             system_prompt: An optional system prompt prepended to every prompt.
             return_logits: Whether to capture per-step logits.
             return_hidden_states: Whether to capture first-token hidden states.
             return_attentions: Whether to capture the prompt's attentions.
-            batch_size: An explicit batch size, or ``None`` to discover one
+            batch_size: An explicit batch size, or `None` to discover one
                 automatically (independently per model).
             generation_kwargs: Optional keyword arguments forwarded to
-                ``generate``.
+                `generate`.
             show_progress: Whether to display a progress bar over the prompts.
             top_logits: The number of highest-logit tokens to keep per generated
                 position when capturing logits.
 
         Returns:
-            An :class:`Outputs` holding one :class:`Output` per wrapped model,
-            in :attr:`models` order.
+            An [`Outputs`][lophius.outputs.Outputs] holding one
+                [`Output`][lophius.outputs.Output] per wrapped model, in `models`
+                order.
         """
         # Imported lazily to break the circular import: ``outputs`` imports
         # ``Model`` from this module for its stored reference and annotations.
@@ -1889,7 +1870,8 @@ class Models:
             exclude: MIME types to exclude from the bundle.
 
         Returns:
-            The MIME bundle produced by the associated :class:`ModelsViewer`.
+            The MIME bundle produced by the associated
+                [`ModelsViewer`][lophius.models_ui.ModelsViewer].
         """
         # Imported lazily to break the circular import: ``models_ui`` imports
         # ``Models`` from this module for its type annotations.

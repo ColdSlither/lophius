@@ -1,6 +1,18 @@
 # SPDX-License-Identifier: AGPL-3.0-or-later
 # Copyright (C) 2026  Philipp Emanuel Weidmann <pew@worldwidemann.com> + contributors
 
+"""The interactive viewers for generation outputs.
+
+This module defines [`OutputViewer`][lophius.outputs_ui.OutputViewer], the viewer
+displayed when an [`Output`][lophius.outputs.Output] is shown in a notebook, and
+[`OutputsViewer`][lophius.outputs_ui.OutputsViewer], its counterpart for an
+[`Outputs`][lophius.outputs.Outputs] collection. The output viewer presents the
+generated responses alongside the captured internal signals (per-token output
+distributions, prompt attention matrices, and dimensionality-reduced hidden
+states), and can capture a signal on demand that was not requested at generation
+time.
+"""
+
 from __future__ import annotations
 
 import asyncio
@@ -41,7 +53,7 @@ from .shared import (
 # Icons name, and -- for the three tabs backed by an optional captured signal --
 # the ``Output`` signal name it displays (``None`` for the always-present
 # Responses tab). The signal name drives both the "is it present?" check and
-# the re-run that captures it (see :meth:`Output._capture_signal`).
+# the re-run that captures it (see ``Output._capture_signal``).
 _TABS: tuple[tuple[str, str, str | None], ...] = (
     ("Responses", "chat", None),
     ("Logits", "equalizer", "logits"),
@@ -84,36 +96,18 @@ _HOVER_TEXT_WRAP_WIDTH = 60
 def _wrap_hover_text(text: str) -> str:
     """Wrap a prompt for display as Plotly hover text.
 
-    Plotly's hover text is not plain text: it recognizes a small whitelist of
-    pseudo-HTML tags (``<br>``, ``<b>``, ``<a href="...">``, ...), which is why
-    line breaks must be inserted as literal ``<br>`` markup rather than plain
-    ``\n`` (which has no effect on Plotly's underlying SVG/canvas text).
-
-    The text is escaped before any markup is inserted, so a ``<``, ``>``, or
-    ``&`` occurring naturally in the prompt -- which could otherwise
-    coincidentally match one of those recognized tags and be misrendered --
-    becomes a harmless entity, while the ``<br>`` breaks inserted below stay
-    real markup. Quotes are deliberately left unescaped (``quote=False``):
-    they only need escaping when embedding text inside an HTML *attribute*
-    value, which this is not, and escaping them anyway would show a literal
-    prompt quote as ``&quot;``/``&#x27;`` rather than the character itself.
-
-    The prompt's own line breaks are kept visually distinct from the breaks
-    this function inserts purely to keep lines from growing too wide: each
-    original line is wrapped independently to :data:`_HOVER_TEXT_WRAP_WIDTH`
-    characters, with the wrapped pieces of *one* original line joined by a
-    single ``<br>`` (a tight, continuing line) while separate original lines
-    are joined by a blank line (``<br><br>``, a paragraph break) -- so a
-    reader can tell an intentional break in the prompt apart from one that is
-    merely an artifact of the fixed wrap width.
+    Lines are wrapped to a fixed character width, so a long prompt does not render
+    as one very wide tooltip line. The prompt's own line breaks stay visually
+    distinct from those inserted by the wrapping: an intentional break becomes a
+    paragraph break, while a break that is merely an artifact of the wrap width
+    continues the same paragraph.
 
     Args:
-        text: The prompt text to wrap, exactly as generated for (i.e. before
-            any templating).
+        text: The prompt text to wrap, exactly as generated for (i.e. before any
+            templating).
 
     Returns:
-        The prompt as escaped, wrapped pseudo-HTML suitable for Plotly hover
-        text.
+        The prompt as escaped, wrapped markup suitable for Plotly hover text.
     """
     paragraphs = [
         "<br>".join(
@@ -133,26 +127,23 @@ def _pca_params(num_prompts: int) -> dict[str, Any] | None:
         num_prompts: The number of prompts (samples) to reduce.
 
     Returns:
-        An empty parameter dict when there are enough points to plot, else
-        ``None``. PCA only needs enough points for a meaningful spread.
+        An empty parameter dict when there are enough points to plot, else `None`.
+            PCA only needs enough points for a meaningful spread.
     """
     return {} if num_prompts >= _MIN_PROMPTS else None
 
 
 def _tsne_params(num_prompts: int) -> dict[str, Any] | None:
-    """Fit-time ``perplexity`` for t-SNE, or ``None`` if it cannot run.
+    """Fit-time `perplexity` for t-SNE, or `None` if it cannot run.
 
-    t-SNE (with its default sparsity) computes ``k = 3 * perplexity`` nearest
-    neighbors and requires, via ``check_neighbor_param``, that ``1 < k <
-    num_prompts - 1``. So the perplexity must satisfy ``3 * perplexity <
-    num_prompts - 1`` (and be at least 2). The largest valid integer perplexity
-    is used, capped at the usual default of 30.
+    The largest perplexity valid for this many points is used, capped at the usual
+    default of 30.
 
     Args:
         num_prompts: The number of prompts (samples) to reduce.
 
     Returns:
-        ``{"perplexity": ...}`` when runnable, else ``None``.
+        `{"perplexity": ...}` when runnable, else `None`.
     """
     # ``3 * perplexity <= num_prompts - 2`` (the largest integer strictly below
     # ``num_prompts - 1``), so ``perplexity <= (num_prompts - 2) // 3``.
@@ -161,17 +152,16 @@ def _tsne_params(num_prompts: int) -> dict[str, Any] | None:
 
 
 def _umap_params(num_prompts: int) -> dict[str, Any] | None:
-    """Fit-time ``n_neighbors`` for UMAP, or ``None`` if it cannot run.
+    """Fit-time `n_neighbors` for UMAP, or `None` if it cannot run.
 
-    UMAP passes ``n_neighbors`` straight to ``check_neighbor_param``, which
-    requires ``1 < n_neighbors < num_prompts - 1``. The largest valid value is
-    used, capped at the usual default of 30.
+    The largest neighbor count valid for this many points is used, capped at the
+    usual default of 30.
 
     Args:
         num_prompts: The number of prompts (samples) to reduce.
 
     Returns:
-        ``{"n_neighbors": ...}`` when runnable, else ``None``.
+        `{"n_neighbors": ...}` when runnable, else `None`.
     """
     # Largest integer strictly below ``num_prompts - 1`` is ``num_prompts - 2``.
     n_neighbors = min(30, num_prompts - 2)
@@ -179,20 +169,16 @@ def _umap_params(num_prompts: int) -> dict[str, Any] | None:
 
 
 def _pacmap_params(num_prompts: int) -> dict[str, Any] | None:
-    """Fit-time ``n_neighbors`` for PaCMAP, or ``None`` if it cannot run.
+    """Fit-time `n_neighbors` for PaCMAP, or `None` if it cannot run.
 
-    PaCMAP inflates its neighbor count internally to ``k = min(n_neighbors +
-    50, num_prompts)`` before validating ``1 < k < num_prompts - 1``. Since
-    ``n_neighbors + 50`` far exceeds any small prompt count, ``k`` collapses to
-    ``num_prompts``, which can never satisfy ``k < num_prompts - 1``. PaCMAP is
-    therefore only runnable once ``n_neighbors + 50 < num_prompts - 1`` -- i.e.
-    the prompt set is large enough that the inflated count stays in range.
+    PaCMAP raises its neighbor count well above the requested one, so it only
+    becomes runnable for a comparatively large prompt set.
 
     Args:
         num_prompts: The number of prompts (samples) to reduce.
 
     Returns:
-        ``{"n_neighbors": ...}`` when runnable, else ``None``.
+        `{"n_neighbors": ...}` when runnable, else `None`.
     """
     n_neighbors = 10
     # The inflated ``n_neighbors + 50`` must stay strictly below
@@ -269,12 +255,11 @@ _ATTENTION_COL_HEADER_HOVER_SHADOW = (
 
 
 def _attention_cell_mouse_enter(cell_shadow: str) -> str:
-    """Build the attention matrix's ``cellMouseEnter`` callback.
+    """Build the attention matrix's cell hover callback.
 
-    Highlights the hovered cell together with its row header (the query token,
-    in the frozen ``index`` column) and column header (the key token), so the
-    pair of tokens a weight relates is easy to read off. The paired
-    ``cellMouseLeave`` clears the highlights again.
+    Highlights the hovered cell together with its row header (the query token) and
+    column header (the key token), so the pair of tokens a weight relates is easy
+    to read off.
 
     Args:
         cell_shadow: The (theme-dependent) box-shadow for the hovered cell.
@@ -398,38 +383,19 @@ _ATTENTION_MATRIX_STYLESHEET = """
 class _TokenStrip(ReactiveHTML):
     """A row of clickable tokens, each tinted, with one selectable at a time.
 
-    Renders a sequence of tokens as inline chips in alternating background
-    tints (so token boundaries are visible) with the selected one outlined.
-    Clicking a token updates :attr:`selected` to its index, which a watcher on
-    the surrounding viewer reacts to. Used by the Logits tab to pick the
-    generated position whose distribution is shown.
+    Renders a sequence of tokens as inline chips over individual backgrounds (so
+    token boundaries are visible) with the selected one outlined. Clicking a token
+    makes it the selected one, which the surrounding viewer reacts to. Used by the
+    Logits tab to pick the generated position whose distribution is shown.
 
-    The tokens are supplied as pre-rendered ``<span>`` HTML, one per token, each
-    carrying its index in a ``data-index`` attribute. The spans are inserted via
-    the Jinja literal ``{{ html }}``, which is rendered into the template
-    server-side from the *raw* ``html`` value -- unlike a ``${html}`` data
-    binding, which would pass through Panel's HTML sanitizer and strip the
-    per-span ``style`` and ``data-index``. Because a Jinja literal is baked in
-    at construction and not re-rendered when ``html`` changes, the strip is
-    *recreated* (not mutated) when its tokens change; only the selection outline
-    moves without recreation, handled client-side by the ``selected`` script.
-
-    The spans are baked in *empty*; each token's text is set as the span's
-    ``textContent`` by the ``render`` script from the separate :attr:`tokens`
-    list. This is deliberate: the baked ``html`` is parsed as markup by the
-    frontend (htm), which neither renders a raw tag-like token such as
-    ``<think>`` (it is swallowed as an unknown element) nor decodes an escaped
-    one (``&lt;think&gt;`` would show verbatim). Assigning ``textContent``
-    instead treats every token purely as text, so tag-like tokens display
-    exactly as written; passing the tokens as a list (not a string) also keeps
-    them clear of Panel's string HTML sanitizer.
+    Token text is always displayed literally, so a tag-like token (e.g.
+    `<think>`) reads exactly as written.
 
     Attributes:
-        html: The pre-rendered (empty) token spans (raw HTML).
-        tokens: The token strings, one per span, assigned as ``textContent``.
+        html: The token spans, one per token, as raw HTML.
+        tokens: The token strings, one per span.
         selected: The index of the currently selected token.
-        outline: The CSS ``outline`` value drawn around the selected token
-            (theme-dependent, so passed in rather than baked into the script).
+        outline: The CSS `outline` drawn around the selected token.
     """
 
     html = param.String(default="")
@@ -478,21 +444,20 @@ class _TokenStrip(ReactiveHTML):
 
 
 class OutputViewer(Viewer):
-    """A Panel viewer that renders a tabbed view of an :class:`Output`.
+    """A Panel viewer that renders a tabbed view of a generation output.
 
     The viewer exposes four tabs:
 
-    * **Responses** -- the prompts and the text the model generated for them.
-    * **Logits** -- the per-token output distributions.
-    * **Attentions** -- the prompt's self-attention weights.
-    * **Hidden States** -- the first-token hidden representations.
+    * **Responses**: the prompts and the text the model generated for them.
+    * **Logits**: the per-token output distributions.
+    * **Attentions**: the prompt's self-attention weights.
+    * **Hidden States**: the first-token hidden representations.
 
-    Every tab is always shown, even when its underlying signal was not captured
-    at generation time. In that case the tab displays a button that re-runs
-    generation to capture just that signal, splices it into the output, and
-    rebuilds the view (see :meth:`Output._capture_signal`). This keeps the full
-    set of available analyses discoverable without the user having to know in
-    advance which capture flags to pass.
+    Every tab is always shown, even when its underlying signal was not captured at
+    generation time. In that case the tab displays a button that captures just that
+    signal and rebuilds the view. This keeps the full set of available analyses
+    discoverable without the user having to know in advance which capture flags to
+    pass.
 
     Attributes:
         output: The output being displayed.
@@ -505,11 +470,13 @@ class OutputViewer(Viewer):
 
         Args:
             output: The output to display.
-            standalone: Whether this viewer owns its top-level frontend
-                readiness gate. This is the default. A parent that gates a
-                complete collection -- notably :class:`OutputsViewer` -- passes
-                ``False`` to avoid nested gates.
-            **params: Additional parameters forwarded to the Panel ``Viewer``.
+            standalone: Whether this viewer owns its top-level frontend readiness
+                gate. This is the default. A parent that gates a complete
+                collection (notably
+                [`OutputsViewer`][lophius.outputs_ui.OutputsViewer]) passes
+                `False` to avoid nested gates.
+            **params: Additional parameters forwarded to the Panel
+                [`Viewer`][panel.viewable.Viewer].
         """
         self.output = output
         super().__init__(**params)
@@ -538,8 +505,8 @@ class OutputViewer(Viewer):
     def _ensure_built(self) -> None:
         """Build the tab menu and tab contents and mount them in the container.
 
-        Idempotent: the build runs at most once, guarded by ``_built``. Initial
-        frontend loading is owned by the surrounding readiness gate.
+        Idempotent: the build runs at most once, so it is safe to call from either
+        standalone construction or a parent viewer.
         """
         if self._built:
             return
@@ -600,14 +567,14 @@ class OutputViewer(Viewer):
     def _rebuild_tab(self, signal: str) -> None:
         """Rebuild the tab for a newly captured signal.
 
-        Capturing one signal changes only its corresponding tab, so the other
-        tabs are deliberately preserved. Besides retaining their UI state, this
-        avoids constructing layout-sensitive components such as the Responses
-        Tabulator while their tab wrappers are hidden, when they have no usable
-        width from which to calculate their columns.
+        Capturing one signal changes only its corresponding tab, so the other tabs
+        are preserved along with their UI state.
 
         Args:
             signal: The captured signal whose tab should be rebuilt.
+
+        Raises:
+            ValueError: If no tab displays the given signal.
         """
         for index, (_label, _icon, tab_signal) in enumerate(_TABS):
             if tab_signal == signal:
@@ -618,13 +585,12 @@ class OutputViewer(Viewer):
     def _build_tab(self, signal: str | None) -> pn.viewable.Viewable:
         """Build one tab's content.
 
-        The always-present Responses tab (``signal is None``) shows its content
-        directly. A signal-backed tab shows its content when the signal was
-        captured, and otherwise a placeholder offering to capture it.
+        A signal-backed tab shows its content when the signal was captured, and
+        otherwise a placeholder offering to capture it.
 
         Args:
-            signal: The tab's backing signal name, or ``None`` for the
-                Responses tab.
+            signal: The tab's backing signal name, or `None` for the
+                always-present Responses tab.
 
         Returns:
             The tab's content.
@@ -647,12 +613,10 @@ class OutputViewer(Viewer):
     def _build_responses_tab(self) -> pn.viewable.Viewable:
         """Build the *Responses* tab: a table of prompts and their completions.
 
-        The tab renders one row per generation in a
-        :class:`~panel.widgets.Tabulator`, with a ``Prompt`` column (the
-        original prompt text) and a ``Response`` column (the generated text).
-        Both columns wrap long text across multiple lines rather than truncate
-        it, and each has a text header filter for quick lookup. The table is
-        read-only; it is presented purely for inspection.
+        The tab renders one row per generation, pairing the original prompt with
+        the text the model generated for it. Both are rendered as Markdown, so
+        their formatting displays as intended, and each column carries a text
+        header filter for quick lookup. The table is read-only.
 
         Returns:
             A Panel layout containing the responses table.
@@ -735,12 +699,12 @@ class OutputViewer(Viewer):
         """Build the *Logits* tab: per-token output distributions for a prompt.
 
         A searchable prompt selector sits at the top. Below it, on the left, the
-        selected prompt's completion is shown as a strip of clickable tokens
-        (alternating tints, the selected one outlined); on the right, a table
-        ranks the top tokens at the selected position by logit, showing each
-        token's id, string, logit, probability, and a probability bar. Above the
-        table, a line of metrics summarizes the selected position (chosen token,
-        its probability and rank, and the distribution's entropy).
+        selected prompt's completion is shown as a strip of clickable tokens, each
+        shaded by its entropy; on the right, a table ranks the top tokens at the
+        selected position by logit, showing each token's id, string, logit,
+        probability, and a probability bar. Above the table, a line of metrics
+        summarizes the selected position (chosen token, its probability and rank,
+        and the distribution's entropy).
 
         Returns:
             A Panel layout for inspecting the logits.
@@ -871,7 +835,7 @@ class OutputViewer(Viewer):
 
         Returns:
             One label per generation, in order, disambiguated with a positional
-            suffix when several prompts share the same text.
+                suffix when several prompts share the same text.
         """
         counts: dict[str, int] = {}
         for generation in self.output.generations:
@@ -906,10 +870,9 @@ class OutputViewer(Viewer):
     def _rebuild_logits_strip(self) -> None:
         """Create a fresh token strip for the selected prompt and mount it.
 
-        A new :class:`_TokenStrip` is built (rather than the existing one
-        mutated) because its token spans are baked in at construction (see
-        :class:`_TokenStrip`). Selection starts at the first token, and a
-        watcher refreshes the table/metrics on each click.
+        Each token is shaded by the entropy of the distribution it was drawn from,
+        and clicking one refreshes the table and metrics. Selection starts at the
+        first token.
         """
         generation = self.output.generations[self._logits_prompt_select.value]
         tokenizer = self.output.model.tokenizer
@@ -956,12 +919,7 @@ class OutputViewer(Viewer):
         self._logits_strip_container.objects = [strip]
 
     def _refresh_logits_position(self) -> None:
-        """Refresh the table and metrics for the selected prompt and token.
-
-        The selected token's outline is moved client-side by the strip itself
-        (see :class:`_TokenStrip`), so only the table and metrics are updated
-        here.
-        """
+        """Refresh the table and metrics for the selected prompt and token."""
         generation = self.output.generations[self._logits_prompt_select.value]
         assert self._logits_token_strip is not None
         position = self._logits_token_strip.selected
@@ -1008,15 +966,17 @@ class OutputViewer(Viewer):
     def _build_hidden_states_tab(self) -> pn.viewable.Viewable:
         """Build the *Hidden States* tab: a dimensionality-reduced scatter plot.
 
-        Each prompt's first-token hidden state (at a chosen layer) is projected
-        to 2-D or 3-D with a chosen dimensionality-reduction method and plotted
-        as one point, colored by its prompt group. A layer menu sits on the
-        left; method and dimensionality selectors sit above the plot, and a
-        color legend below it (shown only when there are real prompt groups).
+        Each prompt's first-token hidden state (at a chosen layer) is projected to
+        2-D or 3-D with a chosen dimensionality-reduction method and plotted as one
+        point, colored by its prompt group. Dragging a box over the plot records
+        the points inside it, exposing them as
+        [`selected_hidden_states`][lophius.outputs.Output.selected_hidden_states].
 
-        With fewer than :data:`_MIN_PROMPTS` prompts nothing meaningful can be
-        projected, so a message is shown instead. Methods that need more prompts
-        than are available are disabled.
+        A layer menu sits on the left; method and dimensionality selectors sit above
+        the plot, and a color legend below it (shown only when there are real prompt
+        groups). With too few prompts nothing meaningful can be projected, so a
+        message is shown instead, and methods that need more prompts than are
+        available are omitted.
 
         Returns:
             A Panel layout containing the plot and its controls.
@@ -1176,15 +1136,13 @@ class OutputViewer(Viewer):
     def _on_hidden_states_select(self, event: Any) -> None:
         """Record the plot's box-selection as the output's hidden-state selection.
 
-        The selection event carries the selected points, each indexing into the
-        single scatter trace (which is in prompt order), so their point numbers
-        are the generation indices. These -- together with the currently
-        displayed layer -- are recorded on the output for
-        :attr:`Output.selected_hidden_states`. An empty or absent selection
-        (e.g. after clearing) clears it.
+        The selected prompts, together with the currently displayed layer, are
+        recorded on the output for
+        [`selected_hidden_states`][lophius.outputs.Output.selected_hidden_states].
+        An empty or absent selection (e.g. after clearing) clears it.
 
         Args:
-            event: The ``selected_data`` parameter-change event from the plot.
+            event: The selection parameter-change event from the plot.
         """
         data = event.new
         points = data.get("points") if data else None
@@ -1194,11 +1152,9 @@ class OutputViewer(Viewer):
     async def _on_hidden_states_change(self, _event: Any) -> None:
         """Recompute and redraw the plot after a control change.
 
-        Runs as a param async watcher (which Panel executes within the document
-        context, so the plot update reaches the browser). The reduction runs off
-        the event loop to keep the UI responsive, behind a loading overlay; if a
-        newer selection supersedes this one mid-reduction, the stale result is
-        discarded (see the generation counter).
+        The reduction runs off the event loop to keep the UI responsive, behind a
+        loading overlay. If a newer selection supersedes this one mid-reduction, the
+        stale result is discarded.
 
         Args:
             _event: The parameter-change event (unused; the selection is read
@@ -1227,16 +1183,10 @@ class OutputViewer(Viewer):
     def _on_hidden_states_change_colab(self, _event: Any) -> None:
         """Recompute and redraw the plot after a control change, in Colab.
 
-        The *synchronous* counterpart of :meth:`_on_hidden_states_change`, wired
-        as the watcher only in Colab. A coroutine watcher is scheduled by param
-        as a detached task whose resulting model changes Colab does not push to
-        the browser, so the plot never updates; running synchronously keeps the
-        reduction and redraw inline within the frontend-triggered change
-        dispatch, whose changes Colab does deliver. The reduction runs on the
-        event-loop thread (blocking the UI briefly) and there is no loading
-        overlay -- showing one relies on the same missing mid-handler push --
-        and the generation guard is unnecessary since a synchronous run cannot
-        be interleaved with another.
+        Colab's transport does not deliver the updates the asynchronous
+        `_on_hidden_states_change` produces, so this variant is wired as the
+        watcher there instead. The plot is redrawn without a loading overlay, and
+        the UI is blocked briefly while the reduction runs.
 
         Args:
             _event: The parameter-change event (unused; the selection is read
@@ -1256,25 +1206,24 @@ class OutputViewer(Viewer):
         """Return the display label for a decoder-layer hidden-state tensor row.
 
         Args:
-            row: The row index into the ``(num_layers + 1, hidden)`` tensor
-                (``1..N``; the embedding at row 0 is not shown).
+            row: The row index into the `(num_layers + 1, hidden)` tensor
+                (`1..N`; the embedding at row 0 is not shown).
 
         Returns:
-            ``"Layer <n>"`` for decoder layer ``n``.
+            `"Layer <n>"` for decoder layer `n`.
         """
         return f"Layer {row}"
 
     def _compute_hidden_states_figure(self) -> tuple[go.Figure, str]:
         """Reduce and build the scatter figure for the current selection.
 
-        Reads the current layer/method/dimensionality from the stored widgets,
-        runs the dimensionality reduction, and builds the figure and legend.
-        Pure and synchronous (no pane or loading-state side effects), so it is
-        safe to call both inline (initial render) and from a worker thread (via
-        :func:`asyncio.to_thread` on an interactive update).
+        Reads the current layer/method/dimensionality from the stored widgets, runs
+        the dimensionality reduction, and builds the figure and legend. Synchronous
+        and free of side effects on the panes, so it is safe to call both inline
+        (initial render) and from a worker thread (on an interactive update).
 
         Returns:
-            A ``(figure, legend_html)`` tuple.
+            A `(figure, legend_html)` tuple.
         """
         # ``MenuList.active`` is ``int | tuple`` -- for this flat list it is a
         # single-element tuple like ``(2,)``; normalize to the leading index
@@ -1304,21 +1253,18 @@ class OutputViewer(Viewer):
 
     @staticmethod
     def _reduce(vectors: torch.Tensor, method: str, n_components: int) -> torch.Tensor:
-        """Reduce hidden-state vectors to ``n_components`` dimensions.
+        """Reduce hidden-state vectors to `n_components` dimensions.
 
-        Moves the vectors to the GPU when one is available (TorchDR is markedly
-        faster there), runs the chosen method with a fixed seed for reproducible
-        embeddings, and returns the coordinates on the CPU. Each method's
-        neighbor-count parameter is supplied by its entry in
-        :data:`_DR_METHODS`, which encodes the method's exact constraints.
+        The reduction runs on the GPU when one is available, with a fixed seed, so
+        the same selection always yields the same embedding.
 
         Args:
-            vectors: The ``(num_prompts, hidden)`` hidden states.
-            method: The method label (a key of :data:`_DR_METHODS`).
+            vectors: The `(num_prompts, hidden)` hidden states.
+            method: The label of the method to use.
             n_components: The target dimensionality (2 or 3).
 
         Returns:
-            A ``(num_prompts, n_components)`` float tensor on the CPU.
+            A `(num_prompts, n_components)` float tensor on the CPU.
         """
         estimator_class, params = _DR_METHODS[method]
         num_prompts = vectors.shape[0]
@@ -1370,16 +1316,16 @@ class OutputViewer(Viewer):
     ) -> tuple[go.Figure, str]:
         """Build the scatter figure and legend HTML from reduced coordinates.
 
-        Points are colored by prompt group. When there are no real groups (the
-        single implicit empty group) every point uses the first palette color
-        and the legend is empty.
+        Points are colored by prompt group, and hovering one shows its full prompt.
+        When there are no real groups (the single implicit empty group) every point
+        uses the first palette color and the legend is empty.
 
         Args:
-            coordinates: The ``(num_prompts, n_components)`` reduced coordinates.
+            coordinates: The `(num_prompts, n_components)` reduced coordinates.
             n_components: The plotted dimensionality (2 or 3).
 
         Returns:
-            A ``(figure, legend_html)`` tuple.
+            A `(figure, legend_html)` tuple.
         """
         groups = self.output.groups
         has_groups = groups != [""]
@@ -1471,16 +1417,12 @@ class OutputViewer(Viewer):
     def _build_attentions_tab(self) -> pn.viewable.Viewable:
         """Build the *Attentions* tab: the prompt's self-attention as a heatmap.
 
-        A searchable prompt selector sits at the top and a layer menu on the
-        left, mirroring the Logits and Hidden States tabs. A head selector
-        (defaulting to the mean over heads) sits above a table showing the
-        chosen layer/head's ``(query, key)`` attention matrix: rows are query
-        tokens, columns are key tokens, and each cell's background shades its
-        weight (per-matrix min-max). The causal upper triangle is left blank.
-
-        The head selector is repopulated whenever the layer changes, since a
-        hybrid model's layers may differ in head count or lack attention
-        entirely.
+        A searchable prompt selector sits at the top and a layer menu on the left,
+        mirroring the Logits and Hidden States tabs. A head selector (defaulting to
+        the mean over heads) sits above a table showing the chosen layer and head's
+        `(query, key)` attention matrix: rows are query tokens, columns are key
+        tokens, and each cell's background shades its weight. The causal upper
+        triangle, where a query cannot attend, is left blank.
 
         Returns:
             A Panel layout for inspecting the attention weights.
@@ -1562,8 +1504,9 @@ class OutputViewer(Viewer):
         """Return the selected generation and layer index for the Attentions tab.
 
         Returns:
-            The selected :class:`Generation` and the position (into its compact
-            ``prompt_attentions`` list) currently chosen in the layer menu.
+            The selected [`Generation`][lophius.outputs.Generation] and the position
+                (into its `prompt_attentions` list) currently chosen in the layer
+                menu.
         """
         generation = self.output.generations[self._attn_prompt_select.value]
         active = self._attn_layer_menu.active
@@ -1591,9 +1534,9 @@ class OutputViewer(Viewer):
     def _refresh_attn_heads(self) -> None:
         """Repopulate the head selector for the current prompt and layer.
 
-        Offers ``Mean`` (the default) plus one entry per head of the selected
-        layer's attention. The number of heads can differ between layers in a
-        hybrid model, so this runs on every layer change.
+        Offers the mean over heads (the default) plus one entry per head of the
+        selected layer's attention. The number of heads can differ between layers in
+        a hybrid model, so this runs on every layer change.
         """
         generation, position = self._attn_selection()
         attention = cast(list, generation.prompt_attentions)[position]
@@ -1611,10 +1554,10 @@ class OutputViewer(Viewer):
     def _refresh_attn_matrix(self) -> None:
         """Redraw the attention matrix for the current prompt, layer, and head.
 
-        Builds a ``(query, key)`` table -- query tokens as the row index, key
-        tokens as the columns -- of the selected head's weights (or their mean
-        over heads), colored per-matrix by weight with the causal upper triangle
-        left blank.
+        Builds a `(query, key)` table of the selected head's weights (or their
+        mean over heads), with query tokens as the rows and key tokens as the
+        columns, shaded by weight and with the causal upper triangle left blank.
+        Hovering a cell highlights the pair of tokens its weight relates.
         """
         generation, position = self._attn_selection()
         attention = cast(list, generation.prompt_attentions)[position]
@@ -1766,16 +1709,14 @@ class OutputViewer(Viewer):
     def _build_capture_placeholder(self, signal: str) -> pn.viewable.Viewable:
         """Build the placeholder for a tab whose signal was not captured.
 
-        The placeholder explains that the signal is unavailable and offers a
-        button that re-runs generation to capture just that signal (splicing it
-        into the output) and then rebuilds the view.
+        The placeholder explains that the signal is unavailable and offers a button
+        that captures just that signal and rebuilds the view.
 
         Args:
             signal: The signal the tab displays.
 
         Returns:
-            A centered placeholder with an explanatory message and a capture
-            button.
+            A placeholder with an explanatory message and a capture button.
         """
         name = _SIGNAL_NAMES[signal]
 
@@ -1811,7 +1752,7 @@ class OutputViewer(Viewer):
             button: The capture button, put in its loading state during the run.
 
         Returns:
-            An async click handler.
+            A click handler that captures the signal and rebuilds its tab.
         """
 
         def _capture_colab(event: Any) -> None:
@@ -1868,19 +1809,20 @@ class OutputViewer(Viewer):
         """Return the Panel object used to render this viewer.
 
         Returns:
-            The complete viewer wrapped in its frontend readiness gate.
+            The renderable Panel layout: a tab menu above the content of the
+                currently selected tab.
         """
         return self._gate or self._container
 
 
 class OutputsViewer(Viewer):
-    """A Panel viewer that renders an :class:`Outputs` collection.
+    """A Panel viewer that renders a collection of generation outputs.
 
-    The viewer shows a :class:`panel_material_ui.Select` above an
-    :class:`OutputViewer`. The select switches between the wrapped outputs (by
-    their producing model's source), and the ``OutputViewer`` below it displays
-    whichever output is currently selected. This mirrors
-    :class:`~lophius.models_ui.ModelsViewer`.
+    The viewer shows a model selector above an
+    [`OutputViewer`][lophius.outputs_ui.OutputViewer]. The selector switches
+    between the wrapped outputs (by their producing model's source), and the viewer
+    below it displays whichever output is currently selected. Each output's viewer
+    keeps its own state (active tab and any captured signals) across switching.
 
     Attributes:
         outputs: The output collection being displayed.
@@ -1893,7 +1835,8 @@ class OutputsViewer(Viewer):
 
         Args:
             outputs: The output collection to display.
-            **params: Additional parameters forwarded to the Panel ``Viewer``.
+            **params: Additional parameters forwarded to the Panel
+                [`Viewer`][panel.viewable.Viewer].
         """
         self.outputs = outputs
         super().__init__(**params)
@@ -1987,6 +1930,7 @@ class OutputsViewer(Viewer):
 
         Returns:
             The renderable Panel layout: a model selector above the
-            :class:`OutputViewer` for the currently selected output.
+                [`OutputViewer`][lophius.outputs_ui.OutputViewer] for the currently
+                selected output.
         """
         return self._gate

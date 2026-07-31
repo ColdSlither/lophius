@@ -1,6 +1,14 @@
 # SPDX-License-Identifier: AGPL-3.0-or-later
 # Copyright (C) 2026  Philipp Emanuel Weidmann <pew@worldwidemann.com> + contributors
 
+"""Constants and helpers shared across Lophius.
+
+This module holds the values and utilities that several other modules depend
+on: the Material color palette, the fixed random seed used wherever
+reproducibility matters, token-rendering helpers, the custom frontend
+components used by every viewer, and small memory-management helpers.
+"""
+
 from __future__ import annotations
 
 import gc
@@ -61,16 +69,13 @@ _TOKEN_COLUMN_STYLESHEET = '[tabulator-field="token"] { font-family: monospace; 
 def _token_text(tokenizer: PreTrainedTokenizerBase, token_id: int) -> str:
     """Return a token id's readable text, with whitespace shown as glyphs.
 
-    Decoding the id (rather than ``convert_ids_to_tokens``) recovers the real
-    text, reversing byte-level BPE and SentencePiece encodings.
-
     Args:
         tokenizer: The tokenizer that produced the id.
         token_id: The token id to decode.
 
     Returns:
         The token's decoded text, with whitespace characters replaced by
-        visible glyphs.
+            visible glyphs.
     """
     text = tokenizer.decode([token_id])
     return "".join(_WHITESPACE_GLYPHS.get(char, char) for char in text)
@@ -84,7 +89,7 @@ def _in_colab() -> bool:
     """Return whether the code is running inside a Google Colab notebook.
 
     Returns:
-        ``True`` when running under Google Colab.
+        `True` when running under Google Colab.
     """
     return "google.colab" in sys.modules
 
@@ -96,16 +101,13 @@ def _in_colab() -> bool:
 class LoadingGate(JSComponent):
     """Block a complete viewer until its frontend view tree is ready.
 
-    The wrapped UI is built fully in Python and serialized with this component,
-    so saved notebook output contains all of its data. In the browser the child
-    is made ``inert`` immediately and covered by a spinner. After Panel has
-    rendered the complete descendant tree, the ``after_layout`` lifecycle hook
-    observes the root view's accumulated ``ready`` promise; when it resolves,
-    the overlay is removed and interaction is restored.
+    The wrapped child is covered by a spinner and made non-interactive until it
+    has finished rendering in the browser, at which point the overlay is removed
+    and interaction is restored. This works the same way in live Jupyter, Colab,
+    and saved notebook output opened without executing the cell.
 
-    This uses Panel's frontend readiness lifecycle directly. It requires no
-    kernel-side update after display, so it works the same way in live Jupyter,
-    Colab, and saved notebook output opened without executing the cell.
+    Attributes:
+        child: The UI to gate.
     """
 
     child = Child()
@@ -165,9 +167,13 @@ class LoadingGate(JSComponent):
 class StableStack(JSComponent):
     """Overlap children while sizing to the tallest one.
 
-    Every child remains in CSS grid layout, so the browser derives a stable
-    intrinsic height from the tallest child. Inactive children remain in layout
-    but are visually suppressed and made inert.
+    All children occupy the same space, so the component's height is that of the
+    tallest child and does not change as the active child changes. Only the
+    active child is visible and interactive.
+
+    Attributes:
+        children: The overlapping children.
+        active: The index of the child that is visible and interactive.
     """
 
     children = Children()
@@ -223,7 +229,18 @@ def _link_switch_stack(
     keys: list[Any],
     stack: StableStack,
 ) -> None:
-    """Make a widget select a child of a stable frontend stack."""
+    """Make a widget select a child of a stable frontend stack.
+
+    The selection happens entirely in the browser, so the displayed child
+    changes in the same frame as the widget's value.
+
+    Args:
+        widget: The widget whose value selects the active child.
+        parameter: The name of the widget parameter to watch.
+        keys: The widget values, in the same order as the stack's children, so
+            that a value's position gives the index of the child it selects.
+        stack: The stack whose active child is to be selected.
+    """
     # ``StableStack.active`` is a JSComponent parameter, so Panel stores it on
     # the component's linked ``data`` model rather than on the outer
     # ``ReactiveESM`` model passed to a Bokeh ``CustomJS`` callback.
@@ -237,16 +254,16 @@ def _link_switch_stack(
 def _is_oom_error(error: BaseException) -> bool:
     """Determine whether an exception signals an out-of-memory condition.
 
-    A CUDA OOM raises the typed :class:`torch.cuda.OutOfMemoryError`, but other
-    backends (and some code paths) raise a plain :class:`RuntimeError` whose
-    message mentions running out of memory. Both are recognized so callers can
-    back off (e.g. retry with a smaller batch) rather than fail outright.
+    Recognizes both the typed
+    [`OutOfMemoryError`][torch.cuda.OutOfMemoryError] and the plain
+    [`RuntimeError`][RuntimeError] that some backends raise instead, so callers
+    can back off (e.g. retry with a smaller batch) rather than fail outright.
 
     Args:
         error: The exception to classify.
 
     Returns:
-        ``True`` if the error indicates an out-of-memory condition.
+        `True` if the error indicates an out-of-memory condition.
     """
     if isinstance(error, torch.cuda.OutOfMemoryError):
         return True
@@ -256,12 +273,9 @@ def _is_oom_error(error: BaseException) -> bool:
 def _free_memory() -> None:
     """Release cached memory back to the system.
 
-    Collects garbage so any unreferenced tensors are dropped, empties the CUDA
-    caching allocator so the freed blocks stop being reserved and become
-    available again, then collects once more. The garbage collection is
-    deliberately run both *before and after* ``empty_cache``: ``gc.collect`` is
-    not idempotent, and in practice a second pass after the cache is emptied is
-    needed to reliably reclaim the memory.
+    Drops unreferenced tensors and returns the memory they occupied, including
+    the blocks the CUDA caching allocator holds in reserve, so it becomes
+    available again.
     """
     gc.collect()
     if torch.cuda.is_available():

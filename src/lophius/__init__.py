@@ -1,6 +1,39 @@
 # SPDX-License-Identifier: AGPL-3.0-or-later
 # Copyright (C) 2026  Philipp Emanuel Weidmann <pew@worldwidemann.com> + contributors
 
+"""A workbench for language model research.
+
+Lophius turns a notebook into an interactive workbench for inspecting language
+models. It loads models and prompts, generates completions while capturing the
+model's internal signals, and displays all of it in rich, interactive viewers.
+
+The entry points are [`init`][lophius.init], which prepares a notebook for
+displaying viewers, [`load`][lophius.load], which loads one or several models,
+and [`load_prompts`][lophius.load_prompts], which loads a collection of prompts.
+
+Example:
+    ```python
+    # Run in the first cell.
+    import lophius
+    lophius.init()
+
+    # Run in the second cell.
+    model = lophius.load("Qwen/Qwen3.5-4B")
+    model
+
+    # Run in the third cell.
+    prompts = lophius.load_prompts(["Why is the sky blue?"])
+    prompts
+
+    # Run in the fourth cell.
+    output = model(prompts)
+    output
+
+    # Run in the fifth cell.
+    model.chat
+    ```
+"""
+
 from __future__ import annotations
 
 import os
@@ -27,6 +60,11 @@ _JSONEDITOR_DARK_CSS_PATH = Path(__file__).parent / "jsoneditor_dark.css"
 
 
 def is_dark() -> bool:
+    """Return whether the notebook frontend uses a dark theme.
+
+    Returns:
+        `True` when the frontend is in dark mode.
+    """
     if _in_colab():
         # Special handling for Colab, which is not supported
         # by jupyter_dark_detect.
@@ -42,7 +80,8 @@ def init() -> None:
     """Initialize Lophius for notebook use.
 
     Call this once, before displaying any Lophius viewer (e.g. a
-    :class:`~lophius.Model` or :class:`~lophius.Prompts`) in a notebook.
+    [`Model`][lophius.models.Model] or [`Prompts`][lophius.prompts.Prompts]) in a
+    notebook.
     """
     if _in_colab():
         from IPython.display import HTML, display
@@ -152,24 +191,25 @@ def load(
     This is the main entry point for loading models. It dispatches on its first
     argument, mirroring the two constructors it forwards to:
 
-    * Given a single ``pretrained_model_name_or_path`` (a string or path), it
-      loads and returns a single :class:`Model` (see :meth:`Model.__init__`).
+    * Given a single `pretrained_model_name_or_path` (a string or path), it loads
+      and returns a single [`Model`][lophius.models.Model].
     * Given a list of model specifications, it loads and returns a
-      :class:`Models` collection (see :meth:`Models.__init__`).
+      [`Models`][lophius.models.Models] collection.
 
-    In both cases the optional ``model_kwargs`` and ``tokenizer_kwargs`` are
+    In both cases the optional `model_kwargs` and `tokenizer_kwargs` are
     forwarded unchanged to the corresponding constructor.
 
     Args:
-        models: A single ``pretrained_model_name_or_path``, or a list of model
+        models: A single `pretrained_model_name_or_path`, or a list of model
             specifications to load as a collection.
         model_kwargs: Optional keyword arguments forwarded to the model loader.
         tokenizer_kwargs: Optional keyword arguments forwarded to the tokenizer
             loader.
 
     Returns:
-        A :class:`Model` when given a single path, or a :class:`Models` when
-        given a list of specifications.
+        A [`Model`][lophius.models.Model] when given a single path, or a
+            [`Models`][lophius.models.Models] when given a list of
+            specifications.
     """
     if isinstance(models, list):
         # ``isinstance`` leaves a ``PathLike & list`` intersection in the
@@ -188,11 +228,10 @@ def load_prompts(
     """Load prompts from a file, a Hugging Face dataset, or a list.
 
     This is the main entry point for loading prompts and forwards directly to
-    :class:`Prompts` (see :meth:`Prompts.__init__`). A string or path naming an
-    existing local file is loaded one nonempty line at a time; any other string
-    or path is treated as a Hugging Face dataset identifier. A list is used
-    directly and may contain either prompt strings or ``(prompt, active)``
-    tuples.
+    [`Prompts`][lophius.prompts.Prompts]. A string or path naming an existing
+    local file is loaded one nonempty line at a time; any other string or path is
+    treated as a Hugging Face dataset identifier. A list is used directly and may
+    contain either prompt strings or `(prompt, active)` tuples.
 
     Args:
         source: An explicit list of prompts, a path to a local text file, or a
@@ -202,6 +241,6 @@ def load_prompts(
             and lists.
 
     Returns:
-        The loaded :class:`Prompts` collection.
+        The loaded [`Prompts`][lophius.prompts.Prompts] collection.
     """
     return Prompts(source, split, column)
