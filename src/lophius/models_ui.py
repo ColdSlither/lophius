@@ -33,10 +33,10 @@ from panel.viewable import Viewer
 from torch.nn import Module
 
 # These symbols are imported from their defining submodules rather than from the
-# top-level ``transformers`` package. At runtime ``transformers`` replaces itself
-# with a ``_LazyModule`` whose ``__getattr__`` is typed as ``Any``; importing
-# through it would taint every annotation with ``Unknown``. Importing from the
-# submodule directly bypasses that fallback and yields precise types.
+# top-level `transformers` package. At runtime `transformers` replaces itself
+# with a `_LazyModule` whose `__getattr__` is typed as `Any`; importing through
+# it would taint every annotation with `Unknown`. Importing from the submodule
+# directly bypasses that fallback and yields precise types.
 from transformers.configuration_utils import PretrainedConfig
 
 from .models import _ATTENTION_NAME_HINTS, _NORM_NAME_HINTS, Model, Models
@@ -55,8 +55,8 @@ from .shared import (
 )
 
 # Substrings used to heuristically classify modules by their role in the UI.
-# ``_ATTENTION_NAME_HINTS`` and ``_NORM_NAME_HINTS`` are shared with (and
-# imported from) ``models``, which uses them for its own introspection.
+# `_ATTENTION_NAME_HINTS` and `_NORM_NAME_HINTS` are shared with (and imported
+# from) `models`, which uses them for its own introspection.
 _EMBEDDING_NAME_HINTS: tuple[str, ...] = ("embed", "embedding", "rotary")
 _MLP_NAME_HINTS: tuple[str, ...] = (
     "mlp",
@@ -92,14 +92,13 @@ _AUDIO_NAME_HINTS: tuple[str, ...] = (
 _LANGUAGE_NAME_HINTS: tuple[str, ...] = ("language", "text", "causallm")
 
 # Attention variants that don't follow the plain "attention"/"attn" naming
-# convention (e.g. ``Qwen3_5GatedDeltaNet``, a gated linear-attention layer),
-# but should still be classified -- and colored -- as attention in the
-# Architecture tab. This extends, rather than modifies, the shared
-# ``_ATTENTION_NAME_HINTS``: that set also drives functionality outside the UI
-# (e.g. ``Model.attention_classes`` and ``Model.attention_layer_indices``,
-# which force eager attention and slice out real attention weights), where
-# these variants deliberately do *not* count as attention, since they produce
-# no such weights to capture.
+# convention (e.g. `Qwen3_5GatedDeltaNet`, a gated linear-attention layer), but
+# should still be classified, and colored, as attention in the Architecture tab.
+# This extends, rather than modifies, the shared `_ATTENTION_NAME_HINTS`: that
+# set also drives functionality outside the UI (e.g. `Model.attention_classes`
+# and `Model.attention_layer_indices`, which force eager attention and slice out
+# real attention weights), where these variants deliberately do *not* count as
+# attention, since they produce no such weights to capture.
 _LINEAR_ATTENTION_NAME_HINTS: tuple[str, ...] = ("deltanet", "delta_net")
 _UI_ATTENTION_NAME_HINTS: tuple[str, ...] = (
     *_ATTENTION_NAME_HINTS,
@@ -108,15 +107,15 @@ _UI_ATTENTION_NAME_HINTS: tuple[str, ...] = (
 
 # Ordered table classifying a module by its role. Each entry pairs a category
 # identifier with the name hints that select it, the Material Icons name shown
-# on its tree node, and the ``_MATERIAL_COLORS`` key used to color-code that
-# node in the Architecture tab. Entries are ordered by priority: the first
-# category whose hints match the class name determines the node's role.
+# on its tree node, and the `_MATERIAL_COLORS` key used to color-code that node
+# in the Architecture tab. Entries are ordered by priority: the first category
+# whose hints match the class name determines the node's role.
 _MODULE_ROLES: tuple[tuple[str, tuple[str, ...], str, str], ...] = (
     ("module_list", _MODULE_LIST_NAME_HINTS, "format_list_numbered", "blue_grey"),
     # Checked before attention/MLP/etc. so that container blocks such as
-    # ``PixtralAttentionLayer`` are classified as layers by their ``Layer``/
-    # ``Block`` suffix, not by the components they contain. Kept after norm so
-    # that ``LayerNorm`` remains a normalization module.
+    # `PixtralAttentionLayer` are classified as layers by their `Layer`/`Block`
+    # suffix, not by the components they contain. Kept after norm so that
+    # `LayerNorm` remains a normalization module.
     ("norm", _NORM_NAME_HINTS, "straighten", "green"),
     ("layer", _LAYER_NAME_HINTS, "layers", "deep_purple"),
     ("attention", _UI_ATTENTION_NAME_HINTS, "hub", "red"),
@@ -126,12 +125,12 @@ _MODULE_ROLES: tuple[tuple[str, tuple[str, ...], str, str], ...] = (
     ("activation", _ACTIVATION_NAME_HINTS, "trending_up", "amber"),
     ("convolution", _CONVOLUTION_NAME_HINTS, "align_vertical_center", "teal"),
     # Modality categories are matched last, as a fallback. A module whose name
-    # mentions a modality (e.g. ``Gemma3VisionEncoderLayer`` or
-    # ``WhisperAudioEncoderLayer``) should still be classified by its more
-    # specific structural role -- layer, attention, MLP, ... -- whenever one
-    # applies, and only be tagged with the modality when nothing more
-    # fine-grained matches (e.g. a top-level ``...LanguageModel``,
-    # ``...VisionModel``, or ``...AudioModel`` container).
+    # mentions a modality (e.g. `Gemma3VisionEncoderLayer` or
+    # `WhisperAudioEncoderLayer`) should still be classified by its more specific
+    # structural role (layer, attention, MLP, ...) whenever one applies, and only
+    # be tagged with the modality when nothing more fine-grained matches (e.g. a
+    # top-level `...LanguageModel`, `...VisionModel`, or `...AudioModel`
+    # container).
     ("language", _LANGUAGE_NAME_HINTS, "translate", "indigo"),
     ("vision", _VISION_NAME_HINTS, "visibility", "light_blue"),
     ("audio", _AUDIO_NAME_HINTS, "graphic_eq", "purple"),
@@ -183,9 +182,9 @@ def _module_role_category(cls: type) -> str | None:
     return None
 
 
-# A module's structural signature: its class name, its one-line ``extra_repr``
-# description, and a tuple of its named children's own signatures (in
-# iteration order). Recursive, since a child's signature has this same shape.
+# A module's structural signature: its class name, its one-line description, and
+# a tuple of its named children's own signatures (in iteration order).
+# Recursive, since a child's signature has this same shape.
 _ModuleSignature = tuple[str, str, tuple[tuple[str, "_ModuleSignature"], ...]]
 
 
@@ -298,23 +297,23 @@ def _github_ref(version: str) -> tuple[str, bool]:
             installed code exactly. Line-number anchors are only meaningful when
             pinned, since `main` drifts from the installed files.
     """
-    # Drop the local version identifier (build metadata such as ``+cu130``); it
-    # doesn't correspond to a distinct source revision.
+    # The local version identifier (build metadata such as `+cu130`) doesn't
+    # correspond to a distinct source revision.
     release = version.split("+", 1)[0]
-    # Anything beyond the ``major.minor.patch`` numbers (e.g. a ``.dev0`` or
-    # ``rc1`` suffix) indicates an unreleased build without a matching tag.
+    # Anything beyond the `major.minor.patch` numbers (e.g. a `.dev0` or `rc1`
+    # suffix) indicates an unreleased build without a matching tag.
     if re.fullmatch(r"\d+\.\d+(\.\d+)?", release):
         return f"v{release}", True
     return "main", False
 
 
 # Source links for a package are pinned to the git tag matching its installed
-# version (e.g. ``v5.12.1``), so that they keep pointing at the exact code being
+# version (e.g. `v5.12.1`), so that they keep pointing at the exact code being
 # introspected even after upstream edits the files. Each entry maps a top-level
 # package name to the metadata needed to build a GitHub source URL for one of
 # its classes: the repository URL, the pinned ref (and whether it is an exact
 # version tag), and the in-repository path prefix that precedes the module path
-# (Transformers keeps its package under ``src/``; PyTorch does not).
+# (Transformers keeps its package under `src/`; PyTorch does not).
 _GITHUB_SOURCES: dict[str, tuple[str, str, bool, str]] = {
     "transformers": (
         "https://github.com/huggingface/transformers",
@@ -378,9 +377,8 @@ def _github_source_url(cls: type) -> str | None:
     path = path_prefix + module.replace(".", "/") + ".py"
     url = f"{repo}/blob/{ref}/{path}"
 
-    # Only append a line anchor when linking to a version tag that matches the
-    # installed code. On ``main`` the line numbers would almost certainly be
-    # wrong, so the anchor is omitted and the link points at the file instead.
+    # On `main` the line numbers would almost certainly be wrong, so the anchor is
+    # omitted and the link points at the file instead.
     if ref_is_pinned:
         with suppress(Exception):
             _, line_number = inspect.getsourcelines(cls)
@@ -404,9 +402,9 @@ def _class_link(cls: type) -> str:
     url = _github_source_url(cls)
     if url is None:
         return f"`{name}`"
-    # Use an inline HTML anchor (rather than a Markdown link) so ``target``
-    # can be set, opening the source in a new tab instead of navigating away
-    # from the notebook.
+    # An inline HTML anchor (rather than a Markdown link) can set `target`,
+    # opening the source in a new tab instead of navigating away from the
+    # notebook.
     return f'<a href="{url}" target="_blank" rel="noopener"><code>{name}</code></a>'
 
 
@@ -422,9 +420,9 @@ def _format_count(value: int) -> str:
     return f"{value:,}"
 
 
-# Prefix for the value assigned to a tree item's ``color`` attribute (which is
-# reflected to the ``data-color`` HTML attribute) when color-coding modules in
-# the Architecture tab. See ``_module_color_css`` for the full mechanism.
+# Prefix for the value assigned to a tree item's `color` attribute (which is
+# reflected to the `data-color` HTML attribute) when color-coding modules in the
+# Architecture tab. See `_module_color_css` for the full mechanism.
 _MODULE_COLOR_PREFIX = "module-"
 
 
@@ -477,10 +475,10 @@ def _module_color_css() -> str:
 # JavaScript represents all numbers as IEEE 754 doubles, whose integers are
 # only exact up to 2**53 - 1. Bokeh (which Panel serializes through to the
 # browser) mirrors this limit and emits a "out of range integer may result in
-# loss of precision" ``BokehUserWarning`` for any integer beyond it. Hugging
-# Face uses such out-of-range values as "unbounded" sentinels -- most notably a
-# tokenizer's ``model_max_length``, set to ``int(1e30)`` -- which end up in the
-# JSON config editors and trip the warning.
+# loss of precision" `BokehUserWarning` for any integer beyond it. Hugging Face
+# uses such out-of-range values as "unbounded" sentinels (most notably a
+# tokenizer's `model_max_length`, set to `int(1e30)`), which end up in the JSON
+# config editors and trip the warning.
 _MAX_SAFE_INT = 2**53 - 1
 
 
@@ -547,29 +545,27 @@ class _JSONEditor(pn.widgets.JSONEditor):
         selection: The current selection.
     """
 
-    # Overrides the base class's ``selection`` purely to drop its
-    # ``item_type=str`` constraint. While a value is being edited quickly, the
-    # bundled front-end editor briefly reports a selection containing ``None``
-    # (an in-between state as the edited node is re-created), which fails that
-    # validation and raises a ``TypeError`` before any watcher can react,
-    # aborting the edit; typing slowly avoids the intermediate state and so
-    # appears to work. ``item_type=None`` must be passed *explicitly*: param
-    # inherits any slot left unset on an overriding parameter from the same-named
-    # parameter on the base class, so merely omitting ``item_type`` would
-    # silently re-inherit ``item_type=str`` and leave the constraint (and the
-    # bug) in place. ``doc`` is deliberately left unset for that same reason: the
-    # inherited "Current selection." is exactly right, so restating it here would
-    # be redundant.
+    # Overrides the base class's `selection` purely to drop its `item_type=str`
+    # constraint. While a value is being edited quickly, the bundled front-end
+    # editor briefly reports a selection containing `None` (an in-between state as
+    # the edited node is re-created), which fails that validation and raises a
+    # `TypeError` before any watcher can react, aborting the edit; typing slowly
+    # avoids the intermediate state and so appears to work. `item_type=None` must
+    # be passed *explicitly*: param inherits any slot left unset on an overriding
+    # parameter from the same-named parameter on the base class, so merely
+    # omitting `item_type` would silently re-inherit `item_type=str` and leave the
+    # constraint (and the bug) in place. `doc` is deliberately left unset for that
+    # same reason: the inherited "Current selection." is exactly right, so
+    # restating it here would be redundant.
     selection = param.List(default=[], item_type=None)
 
     def _process_event(self, event: Any) -> None:
-        # Record the front-end-originated value so Panel's boomerang detection
-        # in ``_update_model`` drops the echo back to the editor. ``value`` is
-        # renamed to the ``data`` model property (see the base class's
-        # ``_rename``), and ``self._events`` is the same registry the normal
-        # property-change path populates; a custom ``json_edit`` event would
-        # otherwise bypass it, causing the edited field to be overwritten
-        # mid-typing.
+        # Recording the front-end-originated value makes Panel's boomerang
+        # detection in `_update_model` drop the echo back to the editor. `value`
+        # is renamed to the `data` model property (see the base class's `_rename`),
+        # and `self._events` is the same registry the normal property-change path
+        # populates; a custom `json_edit` event would otherwise bypass it, causing
+        # the edited field to be overwritten mid-typing.
         if getattr(event, "event_name", None) == "json_edit":
             self._events["data"] = event.data
         super()._process_event(event)
@@ -613,16 +609,15 @@ class ModelViewer(Viewer):
         self.model = model
         super().__init__(**params)
 
-        # The tab menu and the per-tab wrapper columns are created by
-        # ``_ensure_built``; ``_built`` guards it so the (idempotent) build
-        # runs at most once.
+        # Created by `_ensure_built`, which `_built` guards so the build runs at
+        # most once.
         self._menu: pmui.TabMenu | None = None
         self._tabs: list[pn.Column] = []
         self._built = False
 
-        # Stable content container. Its ``loading`` flag remains available for
-        # later kernel-backed operations such as model reloads. Initial frontend
-        # mounting is handled separately by ``_LoadingGate`` below.
+        # A stable container, whose `loading` flag remains available for later
+        # kernel-backed operations such as model reloads. Initial frontend
+        # mounting is handled separately by `_LoadingGate` below.
         self._container = pn.Column(sizing_mode="stretch_width")
 
         self._gate = None
@@ -647,13 +642,9 @@ class ModelViewer(Viewer):
             return
         self._built = True
 
-        # Each tab is a stable wrapper column whose single child is the built
-        # tab content, in the same order as the menu items below. Keeping the
-        # wrappers stable lets a tab be rebuilt after a model reload by swapping
-        # the wrapper's child (see ``_rebuild_dynamic_tabs``) without having to
-        # re-render the whole viewer. ``TabMenu`` is a navigation widget that
-        # only reports the active index, so the matching wrapper is shown
-        # separately (below).
+        # Keeping the wrapper columns stable lets a tab be rebuilt after a model
+        # reload by swapping the wrapper's child, without re-rendering the whole
+        # viewer. Their order matches the menu items below.
         self._tabs = [
             pn.Column(builder(), sizing_mode="stretch_width")
             for builder in (
@@ -666,14 +657,13 @@ class ModelViewer(Viewer):
             )
         ]
 
-        # A ``TabMenu`` (a pure navigation widget) above the wrapper columns,
-        # rather than a ``Tabs`` layout holding them: ``Tabs`` renders *only*
-        # the active child into the DOM (its React component mounts
-        # ``objects[active]`` alone), so every switch re-attaches the incoming
-        # tab's whole widget tree from scratch -- taking seconds for heavy
-        # tabs like Vocabulary, on every visit. With the menu, all tab
-        # contents stay mounted side by side and switching only flips their
-        # ``visible`` flags.
+        # A pure navigation widget above the wrapper columns, rather than a `Tabs`
+        # layout holding them: `Tabs` renders *only* the active child into the DOM
+        # (its React component mounts `objects[active]` alone), so every switch
+        # re-attaches the incoming tab's whole widget tree from scratch, taking
+        # seconds for heavy tabs like Vocabulary on every visit. With the menu, all
+        # tab contents stay mounted side by side and switching only flips their
+        # visibility.
         self._menu = pmui.TabMenu(
             items=[
                 {"label": "Model", "icon": "psychology"},
@@ -696,14 +686,11 @@ class ModelViewer(Viewer):
             active=self._menu.active or 0,
         )
 
-        # The switch happens *client-side*: a JS callback on the menu's
-        # active index flips the wrappers' visibility directly in the
-        # browser, so the view changes in the same frame as the click --
-        # regardless of whether (or when) the click reaches the kernel over
-        # the notebook's unreliable comm channel. The browser is the *sole*
-        # writer of this state: any kernel-side write would race the browser
-        # and echo stale state (see ``_link_switch_stack``). In
-        # particular, there is deliberately *no* Python watcher mirroring the
+        # The switch happens *client-side*, so the view changes in the same frame
+        # as the click, regardless of whether (or when) the click reaches the
+        # kernel over the notebook's unreliable comm channel. The browser is the
+        # *sole* writer of this state: any kernel-side write would race it and echo
+        # stale state, so there is deliberately *no* Python watcher mirroring the
         # switch.
         _link_switch_stack(
             self._menu,
@@ -752,26 +739,23 @@ class ModelViewer(Viewer):
         """
         model = self.model
 
-        # ----- Source heading --------------------------------------------------
-        # Show where the model was loaded from, linking to the Hugging Face Hub
-        # repository when the source is a Hub identifier.
+        # ----- Source heading ------------------------------------------------
         source_url = model.source_url
         if source_url is not None:
-            # Inline HTML anchor so the Hub link opens in a new tab rather than
-            # navigating away from the notebook.
+            # An inline HTML anchor can set `target`, so the Hub link opens in a
+            # new tab instead of navigating away from the notebook.
             source_md = (
                 f'# <a href="{source_url}" target="_blank" rel="noopener">'
                 f"{model.source}</a>"
             )
         else:
             source_md = f"# {model.source}"
-        # Use ``pn.pane.Markdown`` (which renders to HTML in Python) rather than
-        # ``pmui.Typography`` (which renders markdown client-side,
-        # asynchronously, causing the card to appear collapsed until the
-        # frontend finishes rendering).
+        # `pn.pane.Markdown` renders to HTML in Python, unlike `pmui.Typography`,
+        # which renders markdown client-side and asynchronously, causing the card
+        # to appear collapsed until the frontend finishes rendering.
         heading = pn.pane.Markdown(source_md, margin=(0, 10))
 
-        # ----- Headline statistics --------------------------------------------
+        # ----- Headline statistics -------------------------------------------
         # Each statistic is paired with a distinct Material design color so the
         # cards are easy to tell apart at a glance. They are split across two
         # rows; items use a uniform width so the two rows are pairwise aligned,
@@ -827,7 +811,7 @@ class ModelViewer(Viewer):
             sizing_mode="stretch_width",
         )
 
-        # ----- Model details ---------------------------------------------------
+        # ----- Model details -------------------------------------------------
         model_card = pmui.Card(
             objects=[
                 self._detail_list(
@@ -858,7 +842,7 @@ class ModelViewer(Viewer):
             sizing_mode="stretch_width",
         )
 
-        # ----- Architecture composition ---------------------------------------
+        # ----- Architecture composition --------------------------------------
         layer_lines = [
             f"- {_class_link(cls)} × {_format_count(count)}"
             for cls, count in model.layer_classes.items()
@@ -994,9 +978,9 @@ class ModelViewer(Viewer):
             sizing_mode="stretch_width",
         )
 
-        # A hidden pane whose contents are swapped for a ``window.open`` script
-        # when a node's "source" action is clicked; rendering the script opens
-        # the corresponding source file in a new browser tab.
+        # A hidden pane whose contents are swapped for a `window.open` script when
+        # a node's "source" action is clicked; rendering the script opens the
+        # corresponding source file in a new browser tab.
         opener = pn.pane.HTML("", width=0, height=0, margin=0)
 
         def _open_source(item: dict[str, Any]) -> None:
@@ -1006,10 +990,9 @@ class ModelViewer(Viewer):
             # A nonce guarantees the object changes (and the script re-runs)
             # even when the same source is opened twice in a row.
             nonce = uuid.uuid4()
-            # ``json.dumps`` produces a valid JS string literal (escaping quotes
-            # and backslashes) for the JS context. Additionally escape ``<`` as
-            # a unicode escape so the value can't terminate the enclosing
-            # ``<script>`` element (e.g. via a ``</script>`` sequence).
+            # `json.dumps` produces a valid JS string literal, escaping quotes and
+            # backslashes. `<` is additionally escaped so the value can't terminate
+            # the enclosing `<script>` element (e.g. via a `</script>` sequence).
             url_literal = json.dumps(url).replace("<", "\\u003c")
             opener.object = (
                 f'<script>window.open({url_literal}, "_blank");</script>'
@@ -1073,11 +1056,11 @@ class ModelViewer(Viewer):
             object=alert_text,
             severity="warning",
             margin=(5, 10),
-            # Opt out of the global ``stretch_width`` default: it would emit
-            # ``width: 100%``, forcing the alert onto its own line and pushing
-            # the button below it. With a fixed sizing mode the ``flex`` style
-            # governs instead, letting the alert grow to fill the row while the
-            # button keeps its natural width beside it.
+            # Opting out of the global `stretch_width` default, which would emit
+            # `width: 100%` and force the alert onto its own line, pushing the
+            # button below it. With a fixed sizing mode the `flex` style governs
+            # instead, letting the alert grow to fill the row while the button
+            # keeps its natural width beside it.
             sizing_mode="fixed",
             styles={"flex": "1 1 400px"},
         )
@@ -1087,33 +1070,30 @@ class ModelViewer(Viewer):
             icon="refresh",
             button_type="primary",
             margin=(5, 10),
-            # As with the alert, avoid the global ``stretch_width`` default so
-            # the button sits beside the alert at its natural width.
+            # As with the alert, avoiding the global `stretch_width` default lets
+            # the button sit beside it at its natural width.
             sizing_mode="fixed",
             styles={"flex": "0 0 auto"},
         )
 
         def _reload_colab(event: Any) -> None:
-            # A *synchronous* handler, used only in Colab. A coroutine handler
-            # (as used elsewhere) is scheduled by param as a detached task off
-            # the button's ``clicks`` watcher dispatch, and Colab does not push
-            # the model changes such a task produces -- so the reload would
-            # happen but the rebuilt tabs would never reach the browser. Run
-            # synchronously instead: the whole reload and tab rebuild then
-            # execute inline within the frontend-triggered ``clicks`` dispatch,
-            # whose resulting changes Colab does deliver. The loading overlays
-            # are skipped because showing them relies on a mid-handler push
-            # Colab cannot perform anyway; the UI simply blocks until the
-            # rebuilt tabs appear.
+            # A *synchronous* handler, used only in Colab. A coroutine handler (as
+            # used elsewhere) is scheduled by param as a detached task off the
+            # button's `clicks` watcher dispatch, and Colab does not push the model
+            # changes such a task produces, so the reload would happen but the
+            # rebuilt tabs would never reach the browser. Running synchronously
+            # keeps the whole reload and tab rebuild inline within the
+            # frontend-triggered `clicks` dispatch, whose resulting changes Colab
+            # does deliver. The loading overlays are skipped because showing them
+            # relies on a mid-handler push Colab cannot perform anyway; the UI
+            # simply blocks until the rebuilt tabs appear.
             reload()
             self._rebuild_dynamic_tabs()
 
         async def _reload(event: Any) -> None:
-            # Rebuild the underlying object from the current (edited)
-            # configuration so that construction-time options take effect. This
-            # is a coroutine so the loading states set below are flushed to the
-            # browser (at the ``await`` yield) before the blocking reload runs;
-            # a synchronous handler would only push the final, cleared state.
+            # A coroutine, so the loading states set below are flushed to the
+            # browser (at the `await` yield) before the blocking reload runs; a
+            # synchronous handler would only push the final, cleared state.
             reload_button.loading = True
             # Block the whole viewer, not just the button: the reload and the
             # subsequent tab rebuild replace every tab's content, so the user
@@ -1152,12 +1132,11 @@ class ModelViewer(Viewer):
         """
 
         def _update_config(new: dict[str, Any]) -> None:
-            # Apply edits back onto the live configuration object. The config is
-            # looked up fresh on every edit rather than captured once: reloading
-            # the model replaces ``self.model`` (and ``transformers`` deep-copies
-            # the config during ``from_pretrained``), so a captured reference
-            # would go stale after the first reload and subsequent edits would
-            # be written to an orphaned config that ``reload`` never reads.
+            # The config is looked up fresh on every edit rather than captured
+            # once: reloading the model replaces `self.model` (and `transformers`
+            # deep-copies the config during `from_pretrained`), so a captured
+            # reference would go stale after the first reload and subsequent edits
+            # would be written to an orphaned config that `reload` never reads.
             _apply_config_edits(self.model.config, new)
 
         return self._build_editable_config_tab(
@@ -1187,10 +1166,9 @@ class ModelViewer(Viewer):
         """
 
         def _update_tokenizer_config(new: dict[str, Any]) -> None:
-            # Apply edits back onto the live tokenizer's construction kwargs.
-            # As with the model config, the tokenizer is looked up fresh on
-            # every edit: reloading the tokenizer replaces ``self.tokenizer``,
-            # so a captured reference would go stale after the first reload.
+            # As with the model config, the tokenizer is looked up fresh on every
+            # edit: reloading it replaces `self.tokenizer`, so a captured reference
+            # would go stale after the first reload.
             init_kwargs = getattr(self.model.tokenizer, "init_kwargs", None)
             if init_kwargs is None:
                 return
@@ -1199,8 +1177,8 @@ class ModelViewer(Viewer):
                     init_kwargs[key] = value
 
         return self._build_editable_config_tab(
-            # Convert any out-of-range integer sentinels (chiefly a large
-            # ``model_max_length``) to floats so the editor serializes cleanly.
+            # Out-of-range integer sentinels (chiefly a large `model_max_length`)
+            # become floats so the editor serializes cleanly.
             value=_json_safe(self.model.tokenizer_config),
             on_edit=_update_tokenizer_config,
             alert_text=(
@@ -1228,14 +1206,14 @@ class ModelViewer(Viewer):
         """
         tokenizer = self.model.tokenizer
 
-        # ``added_tokens_decoder`` maps ids to the rich ``AddedToken`` objects
-        # that carry the flags; ``get_vocab`` covers the full token set
-        # (base vocabulary plus added tokens) as a content-to-id mapping.
+        # `added_tokens_decoder` maps ids to the rich `AddedToken` objects that
+        # carry the flags; `get_vocab` covers the full token set (base vocabulary
+        # plus added tokens) as a content-to-id mapping.
         added_tokens = tokenizer.added_tokens_decoder
         id_to_content = {index: token for token, index in tokenizer.get_vocab().items()}
 
-        # The boolean ``AddedToken`` flags, in display order. ``normalized``
-        # defaults to ``True`` while the rest default to ``False``.
+        # The boolean `AddedToken` flags, in display order. `normalized` defaults
+        # to `True` while the rest default to `False`.
         flag_defaults: dict[str, bool] = {
             "special": False,
             "single_word": False,
@@ -1257,15 +1235,14 @@ class ModelViewer(Viewer):
                 row[flag] = bool(getattr(token, flag)) if token is not None else default
             rows.append(row)
 
-        # The row dicts are built in column order (``id``, ``token``, then the
-        # flags), which pandas preserves, so no explicit ``columns`` argument is
-        # needed to order them.
+        # The row dicts are built in column order, which pandas preserves, so no
+        # explicit `columns` argument is needed to order them.
         dataframe = pd.DataFrame(rows).set_index("id")
 
         # Display labels for the columns, kept separate from the (stable) column
         # keys used everywhere else so the labels can change independently. The
-        # flag keys double as ``AddedToken`` attribute names, so they are shown
-        # with a friendlier title.
+        # flag keys double as `AddedToken` attribute names, so they are shown with
+        # a friendlier title.
         titles: dict[str, str] = {
             "id": "ID",
             "token": "Token",
@@ -1281,16 +1258,15 @@ class ModelViewer(Viewer):
             flag: {"type": "tickCross"} for flag in flag_defaults
         }
 
-        # Configure header filters explicitly. Because ``header_filters`` is a
-        # dict, only the columns listed here get a filter, so the ``id`` index
-        # and ``token`` column must be included alongside the flags.
+        # Because `header_filters` is a dict, only the columns listed here get a
+        # filter, so the `id` index and `token` column must be included alongside
+        # the flags.
         #
         # The default boolean filter is a two-state checkbox that, once clicked,
-        # can only toggle between matching ``True`` and ``False`` with no way
-        # back to the unfiltered state. A *tristate* ``tickCross`` filter adds a
-        # third, indeterminate state whose ``None`` value applies no filter,
-        # restoring the ability to clear the filter (checked → unchecked →
-        # indeterminate → ...).
+        # can only toggle between matching `True` and `False`, with no way back to
+        # the unfiltered state. A *tristate* `tickCross` filter adds a third,
+        # indeterminate state whose `None` value applies no filter, restoring the
+        # ability to clear it (checked, unchecked, indeterminate, ...).
         header_filters: dict[str, Any] = {
             "id": {"type": "number"},
             "token": {"type": "input", "func": "like"},
@@ -1302,10 +1278,9 @@ class ModelViewer(Viewer):
                 "indeterminateValue": None,
             }
 
-        # Fixed widths for the id index (wide enough for large ids plus the
-        # number filter) and each boolean flag column. The ``token`` column is
-        # left unsized so that, under the ``fit_columns`` layout, it expands to
-        # fill whatever width remains.
+        # The id index is wide enough for large ids plus the number filter.
+        # `token` is left unsized so that, under the `fit_columns` layout, it
+        # expands to fill whatever width remains.
         widths: dict[str, int] = {"id": 110}
         for flag in flag_defaults:
             widths[flag] = 140
@@ -1315,8 +1290,6 @@ class ModelViewer(Viewer):
             titles=titles,
             formatters=formatters,
             widths=widths,
-            # Stretch columns to fill the table width; columns without an
-            # explicit width (here just ``token``) absorb the remaining space.
             layout="fit_columns",
             # The vocabulary is presented for inspection only.
             disabled=True,
@@ -1428,8 +1401,8 @@ class ModelViewer(Viewer):
 
         # A unique id is essential: many modules (e.g. the repeated decoder or
         # vision-encoder layers) are structurally identical, and without an id
-        # ``Tree`` identifies items by content, which collapses duplicates and
-        # breaks per-node state such as the initial expansion.
+        # `Tree` identifies items by content, which collapses duplicates and breaks
+        # per-node state such as the initial expansion.
         item: dict[str, Any] = {
             "id": qualified_name or "<root>",
             "label": label,
@@ -1437,10 +1410,10 @@ class ModelViewer(Viewer):
             "selectable": False,
         }
 
-        # Color-code recognized roles. ``pmui.Tree`` has no official per-node
-        # color support, so this abuses the ``color`` attribute as a CSS hook;
-        # see ``_module_color_css``. For an unrecognized role the attribute is
-        # omitted entirely, retaining the tree's standard icon and text color.
+        # `pmui.Tree` has no official per-node color support, so this abuses the
+        # `color` attribute as a CSS hook; see `_module_color_css`. For an
+        # unrecognized role the attribute is omitted entirely, retaining the tree's
+        # standard icon and text color.
         color = _module_color_value(_module_role_category(module_class))
         if color is not None:
             item["color"] = color
@@ -1472,9 +1445,9 @@ class ModelViewer(Viewer):
                 )
                 for child_name, child in _aggregate_children(children)
             ]
-            # Mark parent nodes as open so the whole tree is expanded initially.
-            # ``Tree`` derives its expanded paths from each item's ``open`` flag,
-            # which is more robust than passing precomputed paths.
+            # The whole tree is expanded initially. `Tree` derives its expanded
+            # paths from each item's `open` flag, which is more robust than passing
+            # precomputed paths.
             item["open"] = True
 
         return item
@@ -1550,15 +1523,13 @@ class ModelsViewer(Viewer):
         self.models = models
         super().__init__(**params)
 
-        # Build a distinct display label for each model, mapping it to a
-        # persistent ``ModelViewer`` for that model. Several models can share
-        # the same ``source`` (e.g. the same checkpoint loaded twice with
-        # different kwargs), so duplicate labels are disambiguated with a
-        # positional suffix to keep the select's options -- and thus its
-        # selection -- unambiguous. The viewers are created once and reused, so
-        # per-model UI state (active tab, unsaved config edits, and any reloads,
-        # which a ``ModelViewer`` applies to its own model and reflects in its
-        # own tabs) persists across switching.
+        # Several models can share the same `source` (e.g. the same checkpoint
+        # loaded twice with different kwargs), so duplicate labels are
+        # disambiguated with a positional suffix to keep the select's options (and
+        # thus its selection) unambiguous. The viewers are created once and reused,
+        # so per-model UI state (active tab, unsaved config edits, and any reloads,
+        # which a `ModelViewer` applies to its own model and reflects in its own
+        # tabs) persists across switching.
         self._viewers: dict[str, ModelViewer] = {}
         label_counts: Counter[str] = Counter(model.source for model in models.models)
         seen: Counter[str] = Counter()
@@ -1571,9 +1542,8 @@ class ModelsViewer(Viewer):
             # each inner viewer is constructed without a gate of its own.
             self._viewers[label] = ModelViewer(model, standalone=False)
 
-        # A stable wrapper column that mounts every ``ModelViewer`` at once
-        # (see ``_build_all``); they overlap in a stable stack sized by the
-        # tallest viewer, and the select switches which one is visible.
+        # Every viewer is mounted at once, overlapping in a stack sized by the
+        # tallest, and the select switches which one is visible.
         self._viewer_container = pn.Column(sizing_mode="stretch_width")
 
         self._select = pmui.Select(
@@ -1583,18 +1553,15 @@ class ModelsViewer(Viewer):
             margin=(15, 10, 5, 10),
             sizing_mode="stretch_width",
         )
-        # The switch happens client-side: a JS callback on the select
-        # (attached in ``_build_all``) toggles the pre-built viewers'
-        # visibility directly in the browser, so the displayed model changes
-        # in the same frame as the selection -- regardless of whether (or
-        # when) the change event reaches the kernel over the notebook's
-        # unreliable comm channel. The browser is the *sole* writer of these
-        # visibilities; there is deliberately no Python watcher mirroring the
-        # switch (see ``_link_switch_stack``).
+        # The switch happens client-side (the callback is attached in
+        # `_build_all`), so the displayed model changes in the same frame as the
+        # selection, regardless of whether (or when) the change event reaches the
+        # kernel over the notebook's unreliable comm channel. The browser is the
+        # *sole* writer of these visibilities; there is deliberately no Python
+        # watcher mirroring the switch.
 
-        # The overall content container (select + every pre-built viewer).
-        # ``_LoadingGate`` below covers it during initial frontend mounting;
-        # later model switches are instant client-side visibility toggles.
+        # `_LoadingGate` below covers this during initial frontend mounting; later
+        # model switches are instant client-side visibility toggles.
         self._container = pn.Column(
             self._select,
             self._viewer_container,
@@ -1620,10 +1587,9 @@ class ModelsViewer(Viewer):
             children=[viewer._container for viewer in self._viewers.values()],
             active=list(self._viewers).index(selected),
         )
-        # The client-side switch (see ``__init__``). Registered here, just
-        # before the mount below, and not earlier: Panel resolves the callback's
-        # container references to their front-end models when it processes the
-        # rendered tree. The mount right after this triggers that processing.
+        # Registered here, just before the mount below, and not earlier: Panel
+        # resolves the callback's container references to their front-end models
+        # when it processes the rendered tree, which the mount triggers.
         _link_switch_stack(
             self._select,
             "value",

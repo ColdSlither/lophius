@@ -31,10 +31,10 @@ _HUMAN_USER = "User"
 
 # The prefix applied to a model's label to mark the reply the user selected to
 # continue the conversation from. A selected reply's user is
-# ``"Selected: <model-id>"``, which distinguishes it from an unselected reply
-# (whose user is the bare ``"<model-id>"``) so that selected replies survive
+# `"Selected: <model-id>"`, which distinguishes it from an unselected reply
+# (whose user is the bare `"<model-id>"`) so that selected replies survive
 # serialization while unselected ones are excluded (see
-# ``ModelsChatViewer._serialize_history``).
+# `ModelsChatViewer._serialize_history`).
 _SELECTED_PREFIX = "Selected: "
 
 # The width (in pixels) of the configuration column on the right.
@@ -51,7 +51,7 @@ _DEFAULT_SYSTEM_PROMPT = "You are a helpful assistant."
 _DEFAULT_MAX_CONTEXT_TOKENS = 8192
 
 # The Material palette keys cycled through to color each model's replies. Chosen
-# to be visually distinct from one another; when there are more models than
+# to be visually distinct from one another. When there are more models than
 # colors the sequence simply repeats.
 _MODEL_COLOR_KEYS: tuple[str, ...] = (
     "blue",
@@ -120,16 +120,16 @@ def _model_color_css(count: int) -> str:
         A CSS string injected into every message's shadow root.
     """
     # The message's user name is rendered as a Material caption
-    # (``.MuiTypography-caption``); there is no name-specific class. Scoping each
-    # rule to the per-model ``model-<index>`` message class keeps it from
-    # touching any other caption, and with the timestamp and avatar hidden the
-    # name is the only caption left in a reply message.
+    # (`.MuiTypography-caption`); there is no name-specific class. Scoping each
+    # rule to the per-model `model-<index>` message class keeps it from touching
+    # any other caption, and with the timestamp and avatar hidden the name is the
+    # only caption left in a reply message.
     rules: list[str] = []
     for index in range(count):
         color = _model_color(index)
-        # Emit both the ``:host`` form (class on the shadow host) and the
-        # descendant form (class on an element inside the tree), so the rule
-        # applies whichever way the ``model-<index>`` class lands.
+        # Both the `:host` form (class on the shadow host) and the descendant form
+        # (class on an element inside the tree) are emitted, so the rule applies
+        # whichever way the `model-<index>` class lands.
         rules.append(
             f":host(.model-{index}) .MuiTypography-caption, "
             f".model-{index} .MuiTypography-caption "
@@ -167,24 +167,22 @@ class _BaseChatViewer(Viewer):
             callback=self._respond,
             user=_HUMAN_USER,
             # This viewer chats with fixed models, so there is nothing to rerun a
-            # previous prompt against differently; drop the button.
+            # previous prompt against differently.
             show_rerun=False,
-            # Disable the built-in "revert" behavior, whereby clicking clear (or
-            # undo) a second time restores the just-removed messages. Supplying
-            # any ``button_properties`` flips the interface's ``_allow_revert``
-            # off; an empty entry for ``clear`` keeps its default icon and
+            # Supplying any `button_properties` flips the interface's
+            # `_allow_revert` off, disabling the built-in behavior whereby
+            # clicking clear (or undo) a second time restores the just-removed
+            # messages. An empty entry for `clear` keeps its default icon and
             # callback while making the clear permanent.
             button_properties=self._button_properties(),
-            # We don't support attachments, so hide the file-upload action
-            # button next to the input.
+            # Attachments are not supported.
             input_params={"enable_upload": False},
-            # Forwarded to every ``ChatMessage``: strip the presentational
-            # chrome so the log shows just the conversation itself. The
-            # timestamp and copy icon are hidden via their flags; the avatar
-            # ignores ``show_avatar`` (the Material UI ``ChatMessage`` always
-            # renders it), so it is hidden with a stylesheet injected into the
-            # message's shadow root instead -- a document-level rule can't reach
-            # it across the shadow boundary.
+            # The presentational chrome is stripped so the log shows just the
+            # conversation itself. The timestamp and copy icon are hidden via
+            # their flags; the avatar ignores `show_avatar` (the Material UI
+            # `ChatMessage` always renders it), so it takes a stylesheet injected
+            # into the message's shadow root instead, which a document-level rule
+            # could not reach across the shadow boundary.
             message_params={
                 "show_timestamp": False,
                 "show_copy_icon": False,
@@ -194,11 +192,10 @@ class _BaseChatViewer(Viewer):
             height=_CHAT_HEIGHT,
         )
 
-        # Right-align the user's own messages to set them apart from the
-        # models' replies. The Material ``ChatMessage`` only auto-places
-        # ``"user"`` messages on the right when its ``placement`` is left unset,
-        # but its class default is ``"left"`` (not ``None``), so that never
-        # triggers; set it explicitly on each user message as it appears.
+        # The Material `ChatMessage` only auto-places `"user"` messages on the
+        # right when its `placement` is left unset, but its class default is
+        # `"left"` (not `None`), so that never triggers and the placement has to be
+        # set explicitly on each user message as it appears.
         self._chat_interface.param.watch(self._align_user_messages, "objects")
 
     def _align_user_messages(self, *events: Any) -> None:
@@ -252,7 +249,7 @@ class _BaseChatViewer(Viewer):
             first_model: The model whose declared context length seeds the
                 context-size control's default and upper bound.
         """
-        # ----- System prompt --------------------------------------------------
+        # ----- System prompt -------------------------------------------------
         self._system_prompt_input = pmui.TextAreaInput(
             label="System prompt",
             value=_DEFAULT_SYSTEM_PROMPT,
@@ -263,14 +260,13 @@ class _BaseChatViewer(Viewer):
             sizing_mode="stretch_width",
         )
 
-        # ----- Length limits --------------------------------------------------
+        # ----- Length limits -------------------------------------------------
         # The largest context the model was trained for, used as the upper bound
         # for the context-size control when the model declares it.
         model_context = first_model.max_position_embeddings
 
-        # Default the context size to a modest value to keep VRAM usage in
-        # check, but never above the model's own limit when it declares a
-        # smaller one.
+        # A modest default keeps VRAM usage in check, but never exceeds the
+        # model's own limit when it declares a smaller one.
         default_context = _DEFAULT_MAX_CONTEXT_TOKENS
         if model_context is not None:
             default_context = min(default_context, model_context)
@@ -291,7 +287,7 @@ class _BaseChatViewer(Viewer):
             sizing_mode="stretch_width",
         )
 
-        # ----- Sampling parameters --------------------------------------------
+        # ----- Sampling parameters -------------------------------------------
         self._temperature_input = pmui.FloatInput(
             label="Temperature",
             value=1.0,
@@ -323,9 +319,8 @@ class _BaseChatViewer(Viewer):
         )
 
         # Its height is pinned to match the chat interface and it scrolls
-        # internally, so an overflowing set of controls scrolls within the
-        # column rather than stretching the whole viewer taller. Subclasses may
-        # prepend extra controls (e.g. a model selector) via ``_config_prefix``.
+        # internally, so an overflowing set of controls scrolls within the column
+        # rather than stretching the whole viewer taller.
         self._config_panel = pmui.Column(
             *self._config_prefix(),
             self._system_prompt_input,
@@ -373,8 +368,6 @@ class _BaseChatViewer(Viewer):
 
         temperature = self._temperature_input.value or 0.0
         if temperature > 0.0:
-            # Enable sampling and apply the temperature and any active nucleus /
-            # top-k constraints.
             config["do_sample"] = True
             config["temperature"] = temperature
             top_p = self._top_p_input.value
@@ -415,8 +408,6 @@ class _BaseChatViewer(Viewer):
                 column on the right. In Colab, a dismissable notice about that
                 environment's limitations sits above them.
         """
-        # The chat fills the remaining width while the configuration column
-        # keeps its fixed width on the right.
         chat_row = pn.Row(
             self._chat_interface,
             self._config_panel,
@@ -474,25 +465,24 @@ class ModelChatViewer(_BaseChatViewer):
         self._label = _model_labels([model])[0]
         super().__init__(model, **params)
 
-        # In Colab, swap the streaming (generator) callback for the
-        # non-streaming coroutine one, which is the only form that displays
-        # correctly there (see ``_respond_colab``). The callback's type
-        # (generator vs. coroutine) is fixed at definition time and inspected
-        # by Panel, so the choice is made here by wiring the right method
-        # rather than by branching inside a single callback.
+        # The non-streaming coroutine callback is the only form that displays
+        # correctly in Colab (see `_respond_colab`). Its type (generator vs.
+        # coroutine) is fixed at definition time and inspected by Panel, so the
+        # choice is made here by wiring the right method rather than by branching
+        # inside a single callback.
         if _in_colab():
             self._chat_interface.callback = self._respond_colab
 
-        # Label the callback's replies with the model's identifier. The default
-        # ``role_names`` maps ``callback_user`` to the ``assistant`` role, so
-        # the reply still serializes as an assistant turn for the next prompt.
+        # Labelling the replies with the model's identifier attributes each to the
+        # model it came from, rather than a generic "Assistant". The default
+        # `role_names` maps `callback_user` to the `assistant` role, so the reply
+        # still serializes as an assistant turn for the next prompt.
         self._chat_interface.callback_user = self._label
 
-        # Color the model's label with the first palette color, matching how a
-        # multi-model chat colors its models, for visual consistency. The rule
-        # targets messages tagged ``model-0``; the reply messages are created
-        # internally by the callback machinery, so they are tagged via an
-        # ``objects`` watcher (see ``_tag_reply_messages``).
+        # The first palette color matches how a multi-model chat colors its first
+        # model, for visual consistency. The reply messages are created internally
+        # by the callback machinery, so they are tagged via a watcher (see
+        # `_tag_reply_messages`) rather than at construction.
         self._chat_interface.message_params = {
             **self._chat_interface.message_params,
             "stylesheets": [
@@ -541,9 +531,9 @@ class ModelChatViewer(_BaseChatViewer):
         """
         messages = _serialize(instance)
 
-        # The interface's ``_upsert_message`` *replaces* the streamed message on
-        # each yield rather than appending, so accumulate the chunks and yield
-        # the full reply each time.
+        # The interface's `_upsert_message` *replaces* the streamed message on
+        # each yield rather than appending, so the chunks are accumulated and the
+        # full reply yielded each time.
         reply = ""
         for chunk in self.model.stream_chat(messages, **self._chat_kwargs()):
             reply += chunk
@@ -572,10 +562,10 @@ class ModelChatViewer(_BaseChatViewer):
             The model's complete reply.
         """
         messages = _serialize(instance)
-        # Run the generation synchronously, without awaiting: any suspend/resume
-        # boundary (e.g. ``await asyncio.to_thread(...)``) detaches the rest of
-        # the callback into a continuation whose result Colab does not push to
-        # the browser, so the reply never appears. A coroutine that blocks
+        # Generation runs synchronously, without awaiting: any suspend/resume
+        # boundary (e.g. `await asyncio.to_thread(...)`) detaches the rest of the
+        # callback into a continuation whose result Colab does not push to the
+        # browser, so the reply would never appear. A coroutine that blocks
         # start-to-finish and returns its value in one step is the form that
         # displays correctly there. This does freeze the UI for the duration of
         # generation, but that is acceptable in Colab (streaming is forgone
@@ -611,23 +601,21 @@ class ModelsChatViewer(_BaseChatViewer):
                 [`Viewer`][panel.viewable.Viewer].
         """
         self.models = models
-        # A unique, per-model label used both as the reply's ``user`` name (so
-        # replies are attributed and colored per model) and as the key for
-        # excluding unselected replies from serialization.
+        # Used both as the reply's `user` name (so replies are attributed and
+        # colored per model) and as the key for excluding unselected replies from
+        # serialization.
         self._labels = _model_labels(list(models))
         # Each round's selection buttons, paired with the reply messages they
-        # belong to, in chronological order. Used to show only the latest
-        # round's buttons (see ``_update_button_visibility``).
+        # belong to, in chronological order, so only the latest round's buttons
+        # need be shown.
         self._rounds: list[tuple[list[pmui.ChatMessage], list[pmui.Button]]] = []
-        # The context-size control is seeded from the first model. ``super()``
-        # builds the config panel, which calls ``_config_prefix`` to create and
-        # place the model selector.
+        # The context-size control is seeded from the first model. `super()` builds
+        # the config panel, which calls `_config_prefix` to create and place the
+        # model selector.
         super().__init__(models[0], **params)
 
-        # Inject a per-model color for each reply's user name. The rules target
-        # the message whose header shows the model's label; a selected reply
-        # keeps the same color (its user just gains the ``Selected: `` prefix),
-        # so both variants are colored.
+        # A selected reply keeps its model's color (its user merely gains the
+        # `Selected: ` prefix), so both variants are colored.
         self._chat_interface.message_params = {
             **self._chat_interface.message_params,
             "stylesheets": [
@@ -636,10 +624,9 @@ class ModelsChatViewer(_BaseChatViewer):
             ],
         }
 
-        # Show only the most recent round's selection buttons. The chat log is
-        # bidirectionally linked to ``objects``, so this fires whenever messages
-        # are added (a new round hides the previous round's buttons) or removed
-        # (undoing a round restores the previous round's buttons).
+        # The chat log is bidirectionally linked to `objects`, so this fires
+        # whenever messages are added (a new round hides the previous round's
+        # buttons) or removed (undoing a round restores them).
         self._chat_interface.param.watch(self._update_button_visibility, "objects")
 
     def __repr__(self) -> str:
@@ -676,9 +663,8 @@ class ModelsChatViewer(_BaseChatViewer):
                 previous non-empty selection.
         """
         if not event.new:
-            # Reject an empty selection by restoring the previous value. Guard
-            # against re-entrancy: setting ``value`` here re-fires this watcher,
-            # but with a non-empty ``new`` it simply does nothing.
+            # Re-entrancy is harmless: this assignment re-fires the watcher, but
+            # with a non-empty `new` it does nothing.
             self._model_select.value = event.old
 
     def _selected_models(self) -> list[tuple[int, Model]]:
@@ -689,8 +675,8 @@ class ModelsChatViewer(_BaseChatViewer):
                 (used for per-model labels and colors), in collection order.
                 Falls back to every model if the selection is somehow empty.
         """
-        # ``value`` is typed as ``list | None``; treat ``None`` as empty, which
-        # the non-empty fallback below then handles.
+        # `value` is typed as `list | None`; `None` becomes empty, which the
+        # non-empty fallback below then handles.
         chosen = set(self._model_select.value or [])
         selected = [
             (index, model)
@@ -731,34 +717,29 @@ class ModelsChatViewer(_BaseChatViewer):
 
         chat_kwargs = self._chat_kwargs()
 
-        # Stream each model's reply in turn into its own message. Pressing stop
-        # cancels this coroutine, raising ``CancelledError`` at the ``await``
-        # below. The round is finalized in a ``finally`` -- attaching the
-        # selection controls to whatever replies exist -- so a stopped round is
-        # still selectable rather than left half-built, while the cancellation
-        # is *not* suppressed: it must propagate so the chat feed runs its own
-        # stop cleanup. (Swallowing it corrupts the callback state, which
-        # breaks the next response -- e.g. the following user message fails to
-        # right-align.)
-        # Each streamed reply paired with its model's label, so the selection
-        # controls can relabel by the model that produced each message rather
-        # than by position (which differs from the model index when only a
-        # subset of models is selected).
-        # Snapshot the selected models once, at the start of the round, so a
-        # mid-stream change to the model selector (which stays interactive
-        # during generation, being outside the disabled chat input) cannot alter
-        # which models this round iterates; it takes effect from the next round.
+        # Pressing stop cancels this coroutine, raising `CancelledError` at the
+        # `await` below. The round is finalized in a `finally`, attaching the
+        # selection controls to whatever replies exist, so a stopped round is still
+        # selectable rather than left half-built; the cancellation itself is *not*
+        # suppressed, since it must propagate for the chat feed to run its own stop
+        # cleanup. (Swallowing it corrupts the callback state, which breaks the next
+        # response: the following user message fails to right-align, for one.)
+
+        # Snapshotted once, at the start of the round, so a mid-stream change to
+        # the model selector (which stays interactive during generation, being
+        # outside the disabled chat input) cannot alter which models this round
+        # iterates; it takes effect from the next round instead.
         selected_models = self._selected_models()
 
-        # In Colab, a streaming (per-chunk) update to an already-sent message
-        # is a detached-task mutation that Colab does not push to the browser,
-        # so the replies would never appear (the same limitation that makes the
-        # single-model chat non-streaming there; see ``ModelChatViewer``).
-        # Instead, generate each reply in full *synchronously* and send it as a
-        # single, fully-formed message -- a structural append, which Colab does
-        # deliver. The whole handler runs without an ``await`` suspend point, so
-        # every send (and the selection-control setup below) lands in one
-        # dispatch that Colab pushes as a batch.
+        # In Colab, a streaming (per-chunk) update to an already-sent message is a
+        # detached-task mutation that Colab does not push to the browser, so the
+        # replies would never appear (the same limitation that makes the
+        # single-model chat non-streaming there; see `ModelChatViewer`). Each reply
+        # is instead generated in full *synchronously* and sent as a single,
+        # fully-formed message, which is a structural append that Colab does
+        # deliver. The whole handler runs without an `await` suspend point, so
+        # every send (and the selection-control setup below) lands in one dispatch
+        # that Colab pushes as a batch.
         if _in_colab():
             replies: list[tuple[str, pmui.ChatMessage]] = []
             for index, model in selected_models:
@@ -786,9 +767,9 @@ class ModelsChatViewer(_BaseChatViewer):
         try:
             for index, model in selected_models:
                 label = self._labels[index]
-                # ``send`` is typed as returning the base Panel ``ChatMessage``
-                # (or ``None`` when a message is filtered out, which doesn't
-                # happen here); cast to the concrete pmui type actually created.
+                # `send` is typed as returning the base Panel `ChatMessage` (or
+                # `None` when a message is filtered out, which doesn't happen
+                # here), so it is cast to the concrete pmui type actually created.
                 message = cast(
                     pmui.ChatMessage,
                     instance.send("", user=label, respond=False),
@@ -797,8 +778,8 @@ class ModelsChatViewer(_BaseChatViewer):
                 replies.append((label, message))
 
                 reply = ""
-                # ``stream_chat`` is a sync generator; consume it off the event
-                # loop so streaming doesn't block the UI, updating per chunk.
+                # `stream_chat` is a sync generator, so it is consumed off the
+                # event loop to keep streaming from blocking the UI.
                 async for chunk in _aiter(model.stream_chat(messages, **chat_kwargs)):
                     reply += chunk
                     message.object = reply
@@ -852,11 +833,10 @@ class ModelsChatViewer(_BaseChatViewer):
 
             return _on_click
 
-        # The first reply is selected by default. The initial state is baked
-        # into construction (the first message relabeled and its button created
-        # already checked) rather than applied afterward via ``_select(0)``: a
-        # post-construction icon update can race the button's mounting, which
-        # intermittently left the default selection unmarked.
+        # The initial state is baked into construction (the first message relabeled
+        # and its button created already checked) rather than applied afterward via
+        # `_select(0)`: a post-construction icon update can race the button's
+        # mounting, which intermittently left the default selection unmarked.
         for index, (label, message) in enumerate(replies):
             is_selected = index == 0
             message.user = f"{_SELECTED_PREFIX}{label}" if is_selected else label
@@ -895,8 +875,8 @@ class ModelsChatViewer(_BaseChatViewer):
         objects = self._chat_interface.objects
         present = set(id(message) for message in objects)
 
-        # Drop rounds whose messages are no longer in the log (e.g. undone or
-        # cleared), so ``_rounds`` doesn't grow without bound.
+        # Rounds whose messages are no longer in the log (e.g. undone or cleared)
+        # are dropped, so `_rounds` doesn't grow without bound.
         self._rounds = [
             (messages, buttons)
             for messages, buttons in self._rounds
@@ -926,12 +906,12 @@ class ModelsChatViewer(_BaseChatViewer):
         """
         return _serialize(
             instance,
-            # Drop the help user (the selection controls) and every unselected
+            # Drops the help user (the selection controls) and every unselected
             # candidate (bare model labels). Selected replies carry the
-            # ``Selected: `` prefix and so are not excluded.
+            # `Selected: ` prefix and so are not excluded.
             exclude_users=["help", *self._labels],
-            # Everything that isn't the user role (i.e. the selected replies)
-            # maps to the assistant role.
+            # Everything that isn't the user role (i.e. the selected replies) maps
+            # to the assistant role.
             default_role="assistant",
         )
 
@@ -970,7 +950,7 @@ async def _aiter(iterator: Iterator[str]) -> Any:
     Yields:
         Each item produced by the iterator, in order.
     """
-    # A unique sentinel marks exhaustion: ``StopIteration`` can't cross a thread
+    # A unique sentinel marks exhaustion: `StopIteration` can't cross a thread
     # boundary through a future, so the worker returns this instead.
     done = object()
 

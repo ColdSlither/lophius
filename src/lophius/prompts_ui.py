@@ -69,8 +69,8 @@ class PromptsViewer(Viewer):
             The table, preceded by the source heading when the prompts have a
                 source.
         """
-        # Omit the heading entirely when there is no source, rather than
-        # leaving an empty placeholder.
+        # Omitted entirely when there is no source, rather than left as an empty
+        # placeholder.
         heading = self._build_heading()
         objects = (
             [heading, self._build_table()]
@@ -92,24 +92,25 @@ class PromptsViewer(Viewer):
         """
         prompts = self.prompts
 
-        # Explicit list of prompts: there is no source, so show no heading.
+        # An explicit list has no source to show.
         if prompts.source is None:
             return None
 
         source_url = prompts.source_url
         if source_url is not None:
-            # Inline HTML anchor so the Hub link opens in a new tab rather than
-            # navigating away from the notebook.
+            # An inline HTML anchor (rather than a Markdown link) can set
+            # `target`, opening the Hub in a new tab instead of navigating away
+            # from the notebook.
             source_md = (
                 f'# <a href="{source_url}" target="_blank" rel="noopener">'
                 f"{prompts.source}</a>"
             )
         else:
-            # Local file: show the path, but there is nothing to link to.
+            # A local file has nothing to link to.
             source_md = f"# {prompts.source}"
 
-        # Use ``pn.pane.Markdown`` (which renders to HTML in Python) rather than
-        # a client-side-rendered markdown component, so the heading arrives
+        # `pn.pane.Markdown` renders to HTML in Python, unlike a
+        # client-side-rendered markdown component, so the heading arrives
         # pre-rendered instead of building up asynchronously in the browser.
         return pn.pane.Markdown(source_md, margin=(0, 10))
 
@@ -126,8 +127,8 @@ class PromptsViewer(Viewer):
         """
         prompts = self.prompts
 
-        # One row per prompt, in order, so the row index matches the prompt's
-        # index in the underlying ``Prompts`` (used when writing edits back).
+        # Rows are kept in prompt order, so a row index doubles as the prompt's
+        # index in the underlying `Prompts` when writing edits back.
         flagged = prompts.flagged_prompts
         dataframe = pd.DataFrame(
             {
@@ -136,14 +137,13 @@ class PromptsViewer(Viewer):
             }
         )
 
-        # Display labels for the columns, kept separate from the (stable) column
-        # keys used everywhere else so the labels can change independently.
+        # Kept separate from the (stable) column keys used everywhere else, so
+        # the labels can change independently.
         titles: dict[str, str] = {"prompt": "Prompt", "active": "Active"}
 
-        # Render the ``active`` flag as a tick/cross mark. The ``prompt`` column
-        # uses the ``textarea`` formatter so long prompts wrap across multiple
-        # lines (with the row growing to fit) instead of being cut off, and a
-        # matching ``textarea`` editor so it can be edited over multiple lines.
+        # The `textarea` formatter wraps a long prompt across multiple lines
+        # (growing the row to fit) instead of cutting it off, and the matching
+        # editor allows editing over multiple lines.
         formatters: dict[str, Any] = {
             "prompt": {"type": "textarea"},
             "active": {"type": "tickCross"},
@@ -153,9 +153,9 @@ class PromptsViewer(Viewer):
             "active": {"type": "tickCross"},
         }
 
-        # Header filters for quick lookup: a text filter on the prompt, and a
-        # tristate tick/cross on the flag so it can be cleared back to matching
-        # everything (checked → unchecked → indeterminate → ...).
+        # Header filters for quick lookup. The flag's filter is tristate so it
+        # can be cleared back to matching everything (checked, unchecked,
+        # indeterminate, ...); a plain two-state checkbox could not.
         header_filters: dict[str, Any] = {
             "prompt": {"type": "input", "func": "like"},
             "active": {
@@ -165,9 +165,8 @@ class PromptsViewer(Viewer):
             },
         }
 
-        # Fixed width for the ``active`` flag column; the ``prompt`` column is
-        # left unsized so that, under the ``fit_columns`` layout, it expands to
-        # fill the remaining width.
+        # `prompt` is left unsized so that, under the `fit_columns` layout, it
+        # expands to fill the remaining width.
         widths: dict[str, int] = {"active": 140}
 
         table = pn.widgets.Tabulator(
@@ -176,16 +175,14 @@ class PromptsViewer(Viewer):
             formatters=formatters,
             editors=editors,
             widths=widths,
-            # Stretch columns to fill the table width; columns without an
-            # explicit width (here just ``prompt``) absorb the remaining space.
             layout="fit_columns",
-            # No pagination: Tabulator's default virtual-DOM row renderer keeps
-            # even very large prompt sets responsive by rendering only the rows
-            # in view, and the whole set scrolls within the fixed height below.
-            # This also sidesteps a Panel rendering bug where, under local
-            # pagination, applying a header filter that leaves the page number
-            # unchanged fails to redraw the filtered rows until the page is
-            # switched.
+            # Pagination is unnecessary: Tabulator's default virtual-DOM row
+            # renderer keeps even very large prompt sets responsive by rendering
+            # only the rows in view, and the whole set scrolls within the fixed
+            # height below. This also sidesteps a Panel rendering bug where,
+            # under local pagination, applying a header filter that leaves the
+            # page number unchanged fails to redraw the filtered rows until the
+            # page is switched.
             pagination=None,
             header_filters=header_filters,
             show_index=False,
@@ -197,9 +194,8 @@ class PromptsViewer(Viewer):
         )
 
         def _on_edit(event: Any) -> None:
-            # Write the edited value back onto the underlying ``Prompts`` so it
-            # survives a re-render. ``event.row`` is the (integer) row index,
-            # which matches the prompt's index.
+            # Written back onto the underlying `Prompts` so the edit survives a
+            # re-render.
             if event.column == "active":
                 self.prompts.set_active(event.row, bool(event.value))
             elif event.column == "prompt":

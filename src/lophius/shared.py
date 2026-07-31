@@ -54,15 +54,15 @@ _MATERIAL_COLORS: dict[str, str] = {
 # stochastic dimensionality-reduction methods so a selection always yields the
 # same embedding). A single shared constant keeps every such use in lockstep. A
 # non-zero value: harmless for the robust PRNGs involved, and it avoids a bare
-# ``0`` reading like an oversight.
+# `0` reading like an oversight.
 _SEED = 12345
 
 # Whitespace characters shown as visible glyphs (middle dot, tab arrow, return
 # arrow) so whitespace in a token is apparent rather than invisible.
 _WHITESPACE_GLYPHS = {" ": "\u00b7", "\t": "\u21e5", "\n": "\u21b5", "\r": "\u21b5"}
 
-# Renders a Tabulator's ``token`` column in a monospace font. Tabulator names
-# the column via a ``tabulator-field`` HTML attribute (not a class).
+# Renders a Tabulator's `token` column in a monospace font. Tabulator names the
+# column via a `tabulator-field` HTML attribute, not a class.
 _TOKEN_COLUMN_STYLESHEET = '[tabulator-field="token"] { font-family: monospace; }'
 
 
@@ -94,10 +94,10 @@ def _in_colab() -> bool:
     return "google.colab" in sys.modules
 
 
-# This class deliberately has no leading underscore. ``JSComponent`` derives
-# the name of its dynamic Bokeh DataModel from the Python class name, and Bokeh
+# This class deliberately has no leading underscore. `JSComponent` derives the
+# name of its dynamic Bokeh DataModel from the Python class name, and Bokeh
 # excludes underscore-prefixed model classes from its resolver. UI modules
-# import it under the private alias ``_LoadingGate`` instead.
+# import it under the private alias `_LoadingGate` instead.
 class LoadingGate(JSComponent):
     """Block a complete viewer until its frontend view tree is ready.
 
@@ -162,7 +162,7 @@ class LoadingGate(JSComponent):
     """
 
 
-# As with ``LoadingGate``, the public-style class name is required for Panel's
+# As with `LoadingGate`, the public-style class name is required for Panel's
 # dynamic Bokeh DataModel registration. Callers import it under a private alias.
 class StableStack(JSComponent):
     """Overlap children while sizing to the tallest one.
@@ -185,7 +185,7 @@ class StableStack(JSComponent):
     export function render({model}) {
       const children = model.get_child("children")
       const stack = document.createElement("div")
-      // An implicit ``auto`` grid track uses the largest child's min-content
+      // An implicit `auto` grid track uses the largest child's min-content
       // width. Wide content such as an attention matrix would therefore widen
       // the whole notebook output even while inactive. A zero-minimum track
       // keeps the stack constrained to the available cell width; components
@@ -241,9 +241,9 @@ def _link_switch_stack(
             that a value's position gives the index of the child it selects.
         stack: The stack whose active child is to be selected.
     """
-    # ``StableStack.active`` is a JSComponent parameter, so Panel stores it on
-    # the component's linked ``data`` model rather than on the outer
-    # ``ReactiveESM`` model passed to a Bokeh ``CustomJS`` callback.
+    # `StableStack.active` is a JSComponent parameter, so Panel stores it on the
+    # component's linked `data` model rather than on the outer `ReactiveESM`
+    # model passed to a Bokeh `CustomJS` callback.
     code = (
         f"stack.data.active = "
         f"{json.dumps(keys)}.indexOf(source[{json.dumps(parameter)}])"

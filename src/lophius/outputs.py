@@ -25,8 +25,8 @@ from transformers.tokenization_utils_base import PreTrainedTokenizerBase
 from .models import Model
 
 if TYPE_CHECKING:
-    # Imported for annotations only (used in the ``_prompts`` return type, which
-    # mirrors ``Model.generate``'s parameter); not needed at runtime.
+    # Imported for annotations only (used in the `_prompts` return type, which
+    # mirrors `Model.generate`'s parameter); not needed at runtime.
     from .prompts import Prompts
 
 
@@ -87,27 +87,27 @@ class _TopLogitsCapturer(LogitsProcessor):
         Returns:
             `scores` unchanged.
         """
-        # Cap k at the vocabulary size (tiny vocabularies, or an over-large k).
+        # Capped for tiny vocabularies, or an over-large k.
         k = min(self.k, scores.shape[-1])
 
-        # Full-vocabulary softmax, used for both the stored probabilities and
-        # the entropy. Done in the logits' dtype (float32 here, as ``generate``
-        # upcasts before the processor chain).
+        # Serves both the stored probabilities and the entropy. Done in the
+        # logits' dtype (float32 here, as `generate` upcasts before the processor
+        # chain).
         log_probs = torch.log_softmax(scores, dim=-1)
         probs = log_probs.exp()
 
-        # Full-vocabulary entropy (in nats): ``-sum(p * log p)``.
+        # Full-vocabulary entropy, in nats.
         entropy = -(probs * log_probs).sum(dim=-1)
 
-        # The top-k tokens by logit. ``topk`` on the logits and on the
-        # probabilities would give the same ordering (softmax is monotonic), so
-        # gather the probabilities at the same indices to stay consistent.
+        # `topk` on the logits and on the probabilities would give the same
+        # ordering (softmax is monotonic), so gathering the probabilities at the
+        # same indices keeps the two consistent.
         top_logits, top_ids = scores.topk(k, dim=-1)
         top_probs = probs.gather(dim=-1, index=top_ids)
 
-        # Move the (small) captured tensors to the CPU immediately, so the
-        # vocabulary-sized work stays transient on the GPU and only the compact
-        # top-k accumulates (on the CPU) across steps.
+        # Moving the (small) captured tensors to the CPU immediately keeps the
+        # vocabulary-sized work transient on the GPU, so only the compact top-k
+        # accumulates across steps.
         self.top_token_ids.append(top_ids.cpu())
         self.top_logits.append(top_logits.to(torch.float16).cpu())
         self.top_probs.append(top_probs.to(torch.float16).cpu())
@@ -285,10 +285,10 @@ class Generation:
             One [`Generation`][lophius.outputs.Generation] per prompt in `batch`,
                 in order.
         """
-        # Stack each per-step captured buffer into a single tensor indexed by
-        # ``[step, batch, k]`` (or ``[step, batch]`` for entropy), so a
-        # sequence's data is a simple slice below. Done once for the batch, and
-        # bundled as one value so a single ``None`` check narrows all four.
+        # Stacking each per-step buffer into a tensor indexed by
+        # `[step, batch, k]` (or `[step, batch]` for entropy) makes a sequence's
+        # data a simple slice below. Done once for the batch, and bundled as one
+        # value so a single `None` check narrows all four.
         captured: (
             tuple[torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor] | None
         ) = None
@@ -299,9 +299,9 @@ class Generation:
                 torch.stack(logits_capturer.top_probs),
                 torch.stack(logits_capturer.entropy),
             )
-        # The end-of-sequence ids, used to trim each generated sequence. A
-        # tokenizer may define one id or several (some models have multiple stop
-        # tokens); normalize both to a set for uniform membership tests.
+        # A tokenizer may define one end-of-sequence id or several (some models
+        # have multiple stop tokens), so both are normalized to a set for uniform
+        # membership tests.
         eos = tokenizer.eos_token_id
         if eos is None:
             eos_ids: set[int] = set()
@@ -312,22 +312,20 @@ class Generation:
 
         generations: list[Generation] = []
         for index, (group, prompt_text) in enumerate(batch):
-            # The real prompt tokens are the trailing (unpadded) columns; under
-            # left-padding the number of real tokens is the mask's sum and they
-            # sit at the end, so slicing from ``prompt_length - num_real`` drops
-            # the leading pad columns.
+            # Under left-padding the real tokens are the trailing columns and
+            # their count is the mask's sum, so this drops the leading pad
+            # columns.
             num_real = int(attention_mask[index].sum().item())
             prompt_start = prompt_length - num_real
             prompt_ids = input_ids[index, prompt_start:].tolist()
 
-            # The generated tokens follow the shared prompt columns. Batched
-            # generation pads every sequence that stopped early out to the
-            # longest one, so trim at (and including) the first end-of-sequence
-            # token to drop that trailing padding, leaving just the tokens this
-            # prompt actually produced. Cutting at the *first* such token is
-            # also correct when the pad token equals the end-of-sequence token.
-            # If none is present (generation hit its length cap) the whole
-            # sequence is kept.
+            # Batched generation pads every sequence that stopped early out to the
+            # longest one, so trimming at (and including) the first end-of-sequence
+            # token drops that trailing padding, leaving just the tokens this
+            # prompt actually produced. Cutting at the *first* such token is also
+            # correct when the pad token equals the end-of-sequence token. If none
+            # is present, generation hit its length cap and the whole sequence is
+            # kept.
             full_generated = result.sequences[index, prompt_length:].tolist()
             generated_ids = full_generated
             for position, token_id in enumerate(full_generated):
@@ -342,22 +340,20 @@ class Generation:
             generated_strings = cast(
                 list[str], tokenizer.convert_ids_to_tokens(generated_ids)
             )
-            # ``decode`` is typed as returning ``str | list[str]`` (its
-            # overloads don't narrow on a flat id list), so cast to ``str``.
+            # `decode` is typed as returning `str | list[str]` (its overloads
+            # don't narrow on a flat id list), so cast to `str`.
             generated_text = cast(
                 str, tokenizer.decode(generated_ids, skip_special_tokens=True)
             )
 
-            # Each signal is present exactly when it was requested, so the
-            # source being set is a sufficient (and self-describing) guard -- no
-            # separate "was it requested" flag is needed.
+            # Each signal is present exactly when it was requested, so the source
+            # being set is a sufficient (and self-describing) guard; no separate
+            # "was it requested" flag is needed.
 
-            # Logits: the capturer recorded one ``(batch, k)`` row per
-            # generation step (generated tokens only, so step ``t`` aligns with
-            # generated token ``t``). Slice this sequence's column across its
-            # first ``num_generated`` steps into ``(num_generated, k)`` (a
-            # sequence that stopped early has fewer real steps than the batch),
-            # and the entropy into ``(num_generated,)``.
+            # The capturer recorded one `(batch, k)` row per generation step
+            # (generated tokens only, so step `t` aligns with generated token
+            # `t`). A sequence that stopped early has fewer real steps than the
+            # batch, hence the slice to `num_generated`.
             top_token_ids = top_logits = top_probs = entropy = None
             if num_generated and captured is not None:
                 cap_ids, cap_logits, cap_probs, cap_entropy = captured
@@ -366,13 +362,13 @@ class Generation:
                 top_probs = cap_probs[:num_generated, index]
                 entropy = cap_entropy[:num_generated, index]
 
-            # Hidden states: the first-token representation is the last prompt
-            # position of the prefill step (step 0), whose per-layer tensors are
-            # ``(batch, prompt_length, hidden)`` -- unlike logits, these do
-            # include the prompt positions. Under left-padding the last column
-            # (``-1``) is a real token for every sequence, so it is taken
-            # uniformly. Stacking over the layer tuple (which includes the
-            # embedding output as layer 0) yields ``(num_layers + 1, hidden)``.
+            # The first-token representation is the last prompt position of the
+            # prefill step, whose per-layer tensors are
+            # `(batch, prompt_length, hidden)`: unlike logits, these do include
+            # the prompt positions. Under left-padding the last column is a real
+            # token for every sequence, so it can be taken uniformly. The layer
+            # tuple includes the embedding output as layer 0, so stacking yields
+            # `(num_layers + 1, hidden)`.
             hidden_states = None
             if result.hidden_states:
                 prefill = result.hidden_states[0]
@@ -380,14 +376,12 @@ class Generation:
                     [layer[index, -1].to(torch.float16).cpu() for layer in prefill]
                 )
 
-            # Attentions: the prefill step (step 0) holds each attention layer's
-            # attention over the whole prompt, ``(batch, heads, prompt_length,
-            # prompt_length)``. Slicing off the leading pad rows (queries) and
-            # columns (keys) from ``prompt_start`` leaves the attention among
-            # the real prompt tokens. Kept as a per-layer list (one
-            # ``(num_heads, prompt_len, prompt_len)`` tensor each) since layers
-            # may differ in head count. Only attention-bearing layers are
-            # captured, in order, so ``attention_layer_indices`` records their
+            # The prefill step holds each attention layer's attention over the
+            # whole prompt, `(batch, heads, prompt_length, prompt_length)`.
+            # Slicing off the leading pad rows (queries) and columns (keys) leaves
+            # the attention among the real prompt tokens. Kept as a per-layer list
+            # since layers may differ in head count. Only attention-bearing layers
+            # are captured, in order, so `attention_layer_indices` records their
             # true layer positions.
             attentions = None
             layer_indices = None
@@ -488,11 +482,9 @@ class Output:
         self.top_logits = top_logits
 
         # The current hidden-state selection made in the viewer's Hidden States
-        # tab, as ``(generation_indices, layer_row)``, or ``None`` when nothing
-        # is selected. Set by the viewer as the user selects points (see
-        # ``_set_hidden_state_selection``) and read back by
-        # ``selected_hidden_states``, so a visual selection can be pulled
-        # into code.
+        # tab, as `(generation_indices, layer_row)`. Set by the viewer as the user
+        # selects points and read back by `selected_hidden_states`, so a visual
+        # selection can be pulled into code.
         self._hidden_state_selection: tuple[list[int], int] | None = None
 
     @property
@@ -544,7 +536,7 @@ class Output:
             return None
         # A selection is only ever recorded from the Hidden States tab, which
         # exists only when hidden states were captured, so
-        # ``first_token_hidden_states`` is present on every generation.
+        # `first_token_hidden_states` is present on every generation.
         return torch.stack(
             [
                 cast(
@@ -630,9 +622,9 @@ class Output:
             signal: Which signal to capture: `"logits"`, `"hidden_states"`, or
                 `"attentions"`.
         """
-        # Re-run requesting only this signal, at the original batch size so the
-        # deterministic completions are reproduced exactly (a different batch
-        # size could change sampling and misalign a logits splice).
+        # The original batch size is reused so the deterministic completions are
+        # reproduced exactly; a different one could change sampling and misalign a
+        # logits splice.
         fresh_output = self.model.generate(
             self._prompts(),
             system_prompt=self.system_prompt,
@@ -644,9 +636,7 @@ class Output:
             top_logits=self.top_logits,
         )
 
-        # Splice the newly captured tensor into each existing generation,
-        # position-aligned by the reproduced completions, and record that the
-        # signal is now present.
+        # Position-aligned by the reproduced completions.
         for existing, fresh in zip(self.generations, fresh_output.generations):
             if signal == "logits":
                 existing.top_token_ids = fresh.top_token_ids
@@ -681,8 +671,8 @@ class Output:
             The MIME bundle produced by the associated
                 [`OutputViewer`][lophius.outputs_ui.OutputViewer].
         """
-        # Imported lazily to break the circular import: ``outputs_ui`` imports
-        # ``Output`` from this module for its type annotations.
+        # Imported lazily to break the circular import: `outputs_ui` imports
+        # `Output` from this module for its type annotations.
         from .outputs_ui import OutputViewer
 
         return OutputViewer(self)._repr_mimebundle_(include, exclude)
@@ -720,8 +710,8 @@ class Outputs:
                 [`Outputs`][lophius.outputs.Outputs] collection must contain at
                 least one output.
         """
-        # An ``Outputs`` collection is meaningless without any outputs to act
-        # on. Copy the list so the caller's list is not retained or mutated.
+        # An `Outputs` collection is meaningless without any outputs to act on.
+        # The list is copied so the caller's is not retained or mutated.
         if not outputs:
             raise ValueError("'outputs' must contain at least one output.")
         self.outputs = list(outputs)
@@ -773,23 +763,20 @@ class Outputs:
         """
         if isinstance(index, slice):
             selected = self.outputs[index]
-            # An ``Outputs`` collection must be non-empty, so reject a slice
-            # that selects nothing rather than letting the constructor raise a
-            # less specific error.
+            # An `Outputs` collection must be non-empty, so rejecting this here
+            # avoids the constructor raising a less specific error.
             if not selected:
                 raise ValueError("Slice selects no outputs.")
             return Outputs(selected)
 
         if isinstance(index, str):
-            # Select every output whose model was loaded from the given source,
-            # preserving order.
             matches = [
                 output for output in self.outputs if output.model.source == index
             ]
             if not matches:
                 raise KeyError(index)
-            # A lone match is returned as a bare ``Output``; several matches are
-            # wrapped in a new ``Outputs`` collection (reusing the instances).
+            # Several matches are wrapped in a new `Outputs` collection, reusing
+            # the instances.
             if len(matches) == 1:
                 return matches[0]
             return Outputs(matches)
@@ -815,8 +802,8 @@ class Outputs:
             The MIME bundle produced by the associated
                 [`OutputsViewer`][lophius.outputs_ui.OutputsViewer].
         """
-        # Imported lazily to break the circular import: ``outputs_ui`` imports
-        # ``Outputs`` from this module for its type annotations.
+        # Imported lazily to break the circular import: `outputs_ui` imports
+        # `Outputs` from this module for its type annotations.
         from .outputs_ui import OutputsViewer
 
         return OutputsViewer(self)._repr_mimebundle_(include, exclude)

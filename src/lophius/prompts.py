@@ -20,7 +20,7 @@ from datasets import load_dataset
 
 # Defaults used when loading prompts from a Hugging Face dataset. The split
 # takes only the first 100 rows of the training split so that constructing a
-# ``Prompts`` from a large dataset stays fast by default; the column is the one
+# `Prompts` from a large dataset stays fast by default; the column is the one
 # most datasets use to hold their primary text field.
 _DEFAULT_SPLIT = "train[:100]"
 _DEFAULT_COLUMN = "text"
@@ -94,14 +94,13 @@ class Prompts:
                 loading from a dataset. Defaults to `"text"`.
         """
         if isinstance(source, list):
-            # Explicit list of prompts: there is no path or dataset, so the
-            # source and dataset metadata are recorded as unset.
+            # An explicit list has no path or dataset behind it.
             self.source = None
             self.split = None
             self.column = None
             # Items may be plain strings (active by default) or
-            # ``(prompt, active)`` tuples. Coerce each into a ``(str, bool)``
-            # pair so the element type is unambiguous.
+            # `(prompt, active)` tuples, so coerce each into a `(str, bool)` pair
+            # to keep the element type unambiguous.
             self._prompts = []
             for item in source:
                 if isinstance(item, tuple):
@@ -111,17 +110,16 @@ class Prompts:
                 self._prompts.append((str(prompt), bool(active)))
             return
 
-        # Remember where the prompts came from (a local path or a dataset ID).
         self.source = os.fspath(source)
 
         if os.path.isfile(self.source):
-            # Local file: split/column are meaningless, so record them as unset.
+            # Split and column are meaningless for a file.
             self.split = None
             self.column = None
             texts = self._load_from_file(self.source)
         else:
-            # Hugging Face dataset: keep the split and column used so they are
-            # visible via the corresponding properties.
+            # Keep the split and column used, so they remain visible via the
+            # corresponding properties.
             self.split = split
             self.column = column
             texts = self._load_from_dataset(self.source, split, column)
@@ -141,8 +139,7 @@ class Prompts:
                 whitespace, in file order.
         """
         with open(path, encoding="utf-8") as file:
-            # Keep only nonempty lines after stripping surrounding whitespace,
-            # so blank separator lines don't turn into empty prompts.
+            # Blank separator lines must not turn into empty prompts.
             return [stripped for line in file if (stripped := line.strip())]
 
     @staticmethod
@@ -171,9 +168,9 @@ class Prompts:
 
         prompts: list[str] = []
         for value in dataset[column]:
-            # Skip missing values, and coerce everything else to a string so
-            # non-text columns still yield usable prompts. Blank values are
-            # dropped to mirror the local-file behavior.
+            # Coercing to a string lets non-text columns still yield usable
+            # prompts. Blank values are dropped to mirror the local-file
+            # behavior.
             if value is None:
                 continue
             text = str(value).strip()
@@ -192,7 +189,7 @@ class Prompts:
             The URL of the dataset's page on the Hugging Face Hub, or `None`
                 if the prompts were loaded from a local file or an explicit list.
         """
-        # Only dataset-sourced prompts (where ``split`` is set) have a Hub URL.
+        # Only dataset-sourced prompts (where `split` is set) have a Hub URL.
         if self.split is None:
             return None
         return f"https://huggingface.co/datasets/{self.source}"
@@ -249,8 +246,7 @@ class Prompts:
             index: The position of the prompt whose flag should be changed.
             active: The new active flag.
         """
-        # Tuples are immutable, so replace the pair rather than mutating it,
-        # preserving the prompt string and updating only its flag.
+        # Tuples are immutable, so the pair is replaced rather than mutated.
         prompt, _active = self._prompts[index]
         self._prompts[index] = (prompt, bool(active))
 
@@ -261,8 +257,7 @@ class Prompts:
             index: The position of the prompt whose text should be changed.
             prompt: The new prompt text.
         """
-        # Tuples are immutable, so replace the pair rather than mutating it,
-        # preserving the active flag and updating only the text.
+        # Tuples are immutable, so the pair is replaced rather than mutated.
         _prompt, active = self._prompts[index]
         self._prompts[index] = (str(prompt), active)
 
@@ -300,8 +295,7 @@ class Prompts:
                 [`Prompts`][lophius.prompts.Prompts] for a slice.
         """
         if isinstance(index, slice):
-            # Reconstruct from the ``(prompt, active)`` pairs so the sliced
-            # prompts keep their active flags.
+            # Reconstructing from the pairs keeps the active flags.
             return Prompts(self._prompts[index])
         prompt, _active = self._prompts[index]
         return prompt
@@ -325,8 +319,8 @@ class Prompts:
             The MIME bundle produced by the associated
                 [`PromptsViewer`][lophius.prompts_ui.PromptsViewer].
         """
-        # Imported lazily to break the circular import: ``prompts_ui`` imports
-        # ``Prompts`` from this module for its type annotations.
+        # Imported lazily to break the circular import: `prompts_ui` imports
+        # `Prompts` from this module for its type annotations.
         from .prompts_ui import PromptsViewer
 
         return PromptsViewer(self)._repr_mimebundle_(include, exclude)

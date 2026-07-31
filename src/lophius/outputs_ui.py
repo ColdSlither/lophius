@@ -50,10 +50,10 @@ from .shared import (
 )
 
 # The four tabs, in display order. Each entry is the tab's label, its Material
-# Icons name, and -- for the three tabs backed by an optional captured signal --
-# the ``Output`` signal name it displays (``None`` for the always-present
-# Responses tab). The signal name drives both the "is it present?" check and
-# the re-run that captures it (see ``Output._capture_signal``).
+# Icons name, and (for the three tabs backed by an optional captured signal) the
+# `Output` signal name it displays, `None` for the always-present Responses tab.
+# The signal name drives both the "is it present?" check and the re-run that
+# captures it.
 _TABS: tuple[tuple[str, str, str | None], ...] = (
     ("Responses", "chat", None),
     ("Logits", "equalizer", "logits"),
@@ -145,8 +145,8 @@ def _tsne_params(num_prompts: int) -> dict[str, Any] | None:
     Returns:
         `{"perplexity": ...}` when runnable, else `None`.
     """
-    # ``3 * perplexity <= num_prompts - 2`` (the largest integer strictly below
-    # ``num_prompts - 1``), so ``perplexity <= (num_prompts - 2) // 3``.
+    # t-SNE computes `k = 3 * perplexity` nearest neighbors and requires
+    # `1 < k < num_prompts - 1`, so `perplexity <= (num_prompts - 2) // 3`.
     perplexity = min(30, (num_prompts - 2) // 3)
     return {"perplexity": perplexity} if perplexity >= 2 else None
 
@@ -163,7 +163,8 @@ def _umap_params(num_prompts: int) -> dict[str, Any] | None:
     Returns:
         `{"n_neighbors": ...}` when runnable, else `None`.
     """
-    # Largest integer strictly below ``num_prompts - 1`` is ``num_prompts - 2``.
+    # UMAP requires `1 < n_neighbors < num_prompts - 1`, whose largest integer
+    # solution is `num_prompts - 2`.
     n_neighbors = min(30, num_prompts - 2)
     return {"n_neighbors": n_neighbors} if n_neighbors >= 2 else None
 
@@ -181,18 +182,19 @@ def _pacmap_params(num_prompts: int) -> dict[str, Any] | None:
         `{"n_neighbors": ...}` when runnable, else `None`.
     """
     n_neighbors = 10
-    # The inflated ``n_neighbors + 50`` must stay strictly below
-    # ``num_prompts - 1``.
+    # PaCMAP inflates its neighbor count to `min(n_neighbors + 50, num_prompts)`
+    # before validating `1 < k < num_prompts - 1`, so the inflated value must stay
+    # strictly below `num_prompts - 1`.
     if n_neighbors + 50 < num_prompts - 1:
         return {"n_neighbors": n_neighbors}
     return None
 
 
 # The dimensionality-reduction methods offered in the Hidden States tab. Each
-# entry maps the button label to the ``torchdr`` estimator class and a function
-# giving the method's fit-time parameters for a prompt count (or ``None`` when
-# the method cannot run for that count). The functions encode each method's
-# exact neighbor-count constraints (see ``check_neighbor_param`` in TorchDR).
+# entry maps the button label to the `torchdr` estimator class and a function
+# giving the method's fit-time parameters for a prompt count, or `None` when the
+# method cannot run for that count. The functions encode each method's exact
+# neighbor-count constraints (see `check_neighbor_param` in TorchDR).
 _DR_METHODS: dict[
     str, tuple[type[torchdr.DRModule], Callable[[int], dict[str, Any] | None]]
 ] = {
@@ -207,10 +209,10 @@ _DR_METHODS: dict[
 _MIN_PROMPTS = 3
 
 # The entropy (in nats) mapped to the most saturated token background. Entropy
-# ranges over ``0 .. ln(vocab)`` but real values cluster low, so it is
-# normalized against this fixed cap rather than per-response: a given shade then
-# means the same uncertainty everywhere, comparable across prompts. ``ln(100)``
-# ~= 4.6 covers the range typical distributions occupy.
+# ranges over `0 .. ln(vocab)` but real values cluster low, so it is normalized
+# against this fixed cap rather than per-response: a given shade then means the
+# same uncertainty everywhere, comparable across prompts. `ln(100)` ~= 4.6 covers
+# the range typical distributions occupy.
 _ENTROPY_COLOR_CAP = 4.6
 
 # The outline drawn around the currently selected token in the token strip.
@@ -224,8 +226,8 @@ _ATTENTION_KEY_COLOR = "#b71c1c"
 _ATTENTION_QUERY_COLOR = "#1b5e20"
 
 # The base color of the attention-cell background gradient, as an RGB triple
-# parsed from the shared Material blue. Each cell is filled with this color at
-# an opacity that scales with its weight (see ``_refresh_attn_matrix``).
+# parsed from the shared Material blue. Each cell is filled with this color at an
+# opacity that scales with its weight.
 _ATTENTION_GRADIENT_RGB: tuple[int, int, int] = (
     int(_MATERIAL_COLORS["blue"][1:3], 16),
     int(_MATERIAL_COLORS["blue"][3:5], 16),
@@ -235,8 +237,8 @@ _ATTENTION_GRADIENT_RGB: tuple[int, int, int] = (
 # The opacity of the attention-cell fill at the top of the weight scale.
 _ATTENTION_GRADIENT_MAX_ALPHA = 0.85
 
-# The background of a masked (causal upper-triangle) attention cell -- where a
-# query cannot attend, so there is no score.
+# The background of a masked (causal upper-triangle) attention cell, where a
+# query cannot attend and so there is no score.
 _ATTENTION_MASK_STYLE = "background-color: rgba(128, 128, 128, 0.25);"
 
 # The highlight drawn around a hovered attention-matrix cell and its
@@ -267,18 +269,17 @@ def _attention_cell_mouse_enter(cell_shadow: str) -> str:
     Returns:
         The callback as a JavaScript function source string.
     """
-    #
     # Each callback is a fully self-contained function: Panel compiles every
-    # ``JSCode`` placeholder in isolation (``new Function`` with a bare
-    # ``return (<expr>)``), so it can call no shared helper and must inline its
-    # own element-access guard. That guard is essential: during a table rebuild
-    # a ``cellMouse`` callback can fire on a *stale* component from the
-    # torn-down table, whose ``getElement()`` returns undefined; touching
-    # ``.style`` on it throws, and -- because the throw escapes Tabulator's
-    # event dispatch -- wedges the whole matrix's hover handling until the next
-    # rebuild (no enter/leave fire at all, unaffected by moving the pointer).
-    # A local ``setShadow`` no-ops on any component without a live element, so
-    # such a stale event is harmless instead of fatal.
+    # `JSCode` placeholder in isolation (`new Function` with a bare
+    # `return (<expr>)`), so it can call no shared helper and must inline its own
+    # element-access guard. That guard is essential: during a table rebuild a
+    # `cellMouse` callback can fire on a *stale* component from the torn-down
+    # table, whose `getElement()` returns undefined; touching `.style` on it
+    # throws, and because the throw escapes Tabulator's event dispatch it wedges
+    # the whole matrix's hover handling until the next rebuild (no enter/leave fire
+    # at all, unaffected by moving the pointer). The local `setShadow` no-ops on
+    # any component without a live element, so such a stale event is harmless
+    # instead of fatal.
     return f"""
 function(e, cell) {{
     function setShadow(component, shadow) {{
@@ -368,7 +369,7 @@ _ATTENTION_MATRIX_STYLESHEET = """
 
 /* Disable Tabulator's built-in hover feedback (a row background tint),
    so the only hover feedback shown is the custom cell/header box-shadow
-   highlight applied by ``_attention_cell_mouse_enter``. */
+   highlight applied by `_attention_cell_mouse_enter`. */
 @media (hover: hover) and (pointer: fine) {
     .pnx-tabulator.tabulator
         .tabulator-tableholder
@@ -413,26 +414,26 @@ class _TokenStrip(ReactiveHTML):
     )
 
     _scripts = {
-        # A click anywhere in a span selects it: walk up from the event target
-        # to the nearest element carrying a ``data-index`` and store that index.
+        # A click anywhere in a span selects it, so this walks up from the event
+        # target to the nearest element carrying a `data-index`.
         "click": """
         let node = view._state.event.target
         while (node && node.dataset.index === undefined) { node = node.parentElement }
         if (node) { data.selected = parseInt(node.dataset.index) }
         """,
-        # Move the selection outline to the selected span, client-side, so a
-        # selection change needs no re-render. Runs on every ``selected`` change
-        # and once after render (see ``render``). The outline value is a param
-        # (``data.outline``) rather than baked in, so it can be theme-dependent.
+        # Moving the outline client-side means a selection change needs no
+        # re-render. The outline value is a param rather than baked in, so it can
+        # be theme-dependent.
         "selected": """
         for (const el of strip.children) {
           el.style.outline = (parseInt(el.dataset.index) === data.selected)
             ? data.outline : ""
         }
         """,
-        # Once the (empty) spans are in the DOM, fill each with its token's text
-        # via ``textContent`` -- so tag-like tokens (e.g. ``<think>``) show as
-        # literal text -- then apply the initial selection outline.
+        # The spans are baked in empty and filled here via `textContent`, so a
+        # tag-like token (e.g. `<think>`) shows as literal text: the baked HTML is
+        # parsed as markup by the frontend, which would swallow such a token as an
+        # unknown element, and an escaped one would show verbatim.
         "render": """
         for (const el of strip.children) {
           const index = parseInt(el.dataset.index)
@@ -481,16 +482,15 @@ class OutputViewer(Viewer):
         self.output = output
         super().__init__(**params)
 
-        # The tab menu and the per-tab wrapper columns are created by
-        # ``_ensure_built``; ``_built`` guards it so the (idempotent) build
-        # runs at most once.
+        # Created by `_ensure_built`, which `_built` guards so the build runs at
+        # most once.
         self._menu: pmui.TabMenu | None = None
         self._tabs: list[pn.Column] = []
         self._built = False
 
-        # Stable content container. Its ``loading`` flag remains available for
-        # later kernel-backed signal capture. Initial frontend mounting is
-        # handled separately by the readiness gate below.
+        # A stable container, whose `loading` flag remains available for later
+        # kernel-backed signal capture. Initial frontend mounting is handled
+        # separately by the readiness gate below.
         self._container = pn.Column(sizing_mode="stretch_width")
 
         self._gate = None
@@ -512,25 +512,21 @@ class OutputViewer(Viewer):
             return
         self._built = True
 
-        # Each tab is a stable wrapper column whose single child is the built
-        # tab content. Keeping the wrappers stable lets a tab be rebuilt after a
-        # signal is captured by swapping the wrapper's child (see
-        # ``_rebuild_tab``) without re-rendering the whole viewer. ``TabMenu``
-        # is a navigation widget that only reports the active index, so the
-        # matching wrapper is shown separately (below).
+        # Keeping the wrapper columns stable lets a tab be rebuilt after a signal
+        # is captured by swapping the wrapper's child, without re-rendering the
+        # whole viewer.
         self._tabs = [
             pn.Column(self._build_tab(signal), sizing_mode="stretch_width")
             for _label, _icon, signal in _TABS
         ]
 
-        # A ``TabMenu`` (a pure navigation widget) above the wrapper columns,
-        # rather than a ``Tabs`` layout holding them: ``Tabs`` renders *only*
-        # the active child into the DOM (its React component mounts
-        # ``objects[active]`` alone), so every switch re-attaches the incoming
-        # tab's whole widget tree from scratch -- taking seconds for heavy
-        # tabs like Attentions, on every visit. With the menu, all tab
-        # contents stay mounted side by side and switching only flips their
-        # ``visible`` flags.
+        # A pure navigation widget above the wrapper columns, rather than a `Tabs`
+        # layout holding them: `Tabs` renders *only* the active child into the DOM
+        # (its React component mounts `objects[active]` alone), so every switch
+        # re-attaches the incoming tab's whole widget tree from scratch, taking
+        # seconds for heavy tabs like Attentions on every visit. With the menu, all
+        # tab contents stay mounted side by side and switching only flips their
+        # visibility.
         self._menu = pmui.TabMenu(
             items=[{"label": label, "icon": icon} for label, icon, _signal in _TABS],
             active=0,
@@ -546,14 +542,11 @@ class OutputViewer(Viewer):
             active=self._menu.active or 0,
         )
 
-        # The switch happens *client-side*: a JS callback on the menu's
-        # active index flips the wrappers' visibility directly in the
-        # browser, so the view changes in the same frame as the click --
-        # regardless of whether (or when) the click reaches the kernel over
-        # the notebook's unreliable comm channel. The browser is the *sole*
-        # writer of this state: any kernel-side write would race the browser
-        # and echo stale state (see ``_link_switch_stack``). In
-        # particular, there is deliberately *no* Python watcher mirroring the
+        # The switch happens *client-side*, so the view changes in the same frame
+        # as the click, regardless of whether (or when) the click reaches the
+        # kernel over the notebook's unreliable comm channel. The browser is the
+        # *sole* writer of this state: any kernel-side write would race it and echo
+        # stale state, so there is deliberately *no* Python watcher mirroring the
         # switch.
         _link_switch_stack(
             self._menu,
@@ -621,9 +614,8 @@ class OutputViewer(Viewer):
         Returns:
             A Panel layout containing the responses table.
         """
-        # One row per generation, in order. Both the prompt and the response are
-        # rendered from Markdown to HTML so formatting (headings, lists, code,
-        # emphasis) displays as intended. The ``fenced_code`` extension renders
+        # Rendering from Markdown to HTML makes formatting (headings, lists, code,
+        # emphasis) display as intended. The `fenced_code` extension renders
         # ```-delimited code blocks, which the base Markdown syntax does not.
         dataframe = pd.DataFrame(
             {
@@ -646,8 +638,7 @@ class OutputViewer(Viewer):
         # keys used everywhere else so the labels can change independently.
         titles: dict[str, str] = {"prompt": "Prompt", "response": "Response"}
 
-        # The ``html`` formatter renders each column's pre-rendered
-        # Markdown-to-HTML as formatted content.
+        # Renders each column's pre-rendered Markdown-to-HTML as formatted content.
         formatters: dict[str, Any] = {
             "prompt": {"type": "html"},
             "response": {"type": "html"},
@@ -661,9 +652,8 @@ class OutputViewer(Viewer):
             "response": {"type": "input", "func": "like"},
         }
 
-        # The ``prompt`` column takes a third of the table width; ``response``
-        # is left unsized so that, under the ``fit_columns`` layout below, it
-        # absorbs the remaining two thirds.
+        # `response` is left unsized so that, under the `fit_columns` layout below,
+        # it absorbs the remaining two thirds.
         widths: dict[str, Any] = {"prompt": "33%"}
 
         table = pn.widgets.Tabulator(
@@ -671,8 +661,6 @@ class OutputViewer(Viewer):
             titles=titles,
             formatters=formatters,
             widths=widths,
-            # Stretch the two columns to fill the table width, honoring the
-            # explicit ``prompt`` width above.
             layout="fit_columns",
             # The responses are presented for inspection only.
             disabled=True,
@@ -709,11 +697,9 @@ class OutputViewer(Viewer):
         Returns:
             A Panel layout for inspecting the logits.
         """
-        # ----- Prompt selector (top) ------------------------------------------
-        # Label each prompt by its (one-line) text; duplicate labels are
-        # disambiguated with a positional suffix so the selector's options -- and
-        # thus its selection -- stay unambiguous. The value is the generation's
-        # index.
+        # ----- Prompt selector (top) -----------------------------------------
+        # Duplicate labels are disambiguated with a positional suffix so the
+        # selector's options (and thus its selection) stay unambiguous.
         labels = self._prompt_labels()
         prompt_select = pmui.Select(
             label="Prompt",
@@ -724,10 +710,10 @@ class OutputViewer(Viewer):
             sizing_mode="stretch_width",
         )
 
-        # ----- Token strip (left) and table + metrics (right) -----------------
-        # The token strip is recreated (not mutated) whenever the prompt
-        # changes -- see ``_TokenStrip`` -- so it lives in a stable container
-        # that its rebuilds swap into.
+        # ----- Token strip (left) and table + metrics (right) ----------------
+        # The token strip is recreated (not mutated) whenever the prompt changes
+        # (see `_TokenStrip`), so it lives in a stable container that its rebuilds
+        # swap into.
         # The strip scrolls within a fixed height so a long completion doesn't
         # push the layout past the container; the "Response" label above stays
         # fixed.
@@ -750,9 +736,8 @@ class OutputViewer(Viewer):
             },
             formatters={
                 "logit": {"type": "money", "precision": 3, "symbol": ""},
-                # Display the probability truncated to three decimals; the
-                # underlying value stays exact, so tiny probabilities show as
-                # ``0.000`` rather than an empty cell.
+                # The underlying value stays exact, so tiny probabilities show as
+                # `0.000` rather than an empty cell.
                 "probability": {"type": "money", "precision": 3, "symbol": ""},
                 # A separate, label-free column visualizes the probability
                 # (0..1) as a horizontal bar.
@@ -809,8 +794,7 @@ class OutputViewer(Viewer):
         )
         right = pn.Column(metrics, table, sizing_mode="stretch_width")
 
-        # Stash for the update handlers, which receive only the change event.
-        # The token strip itself is created per prompt by ``_rebuild_logits_strip``.
+        # Stashed for the update handlers, which receive only the change event.
         self._logits_prompt_select = prompt_select
         self._logits_strip_container = strip_container
         self._logits_token_strip: _TokenStrip | None = None
@@ -878,11 +862,10 @@ class OutputViewer(Viewer):
         tokenizer = self.output.model.tokenizer
         entropies = cast(torch.Tensor, generation.entropy)
         spans = []
-        # Decode each token to its real text, with whitespace made visible. The
-        # text is *not* baked into the span markup: the spans are emitted empty
-        # and their text is set as ``textContent`` on the frontend from the
-        # ``tokens`` list below, so a tag-like token (e.g. ``<think>``) shows
-        # as literal text rather than being parsed as HTML (see ``_TokenStrip``).
+        # The text is deliberately *not* baked into the span markup; it is set on
+        # the frontend from the `tokens` list instead, so a tag-like token (e.g.
+        # `<think>`) shows as literal text rather than being parsed as HTML (see
+        # `_TokenStrip`).
         tokens = [
             _token_text(tokenizer, token_id)
             for token_id in generation.generated_token_ids
@@ -899,11 +882,11 @@ class OutputViewer(Viewer):
                 "padding: 1px 0; margin-right: 2px; cursor: pointer; "
                 'font-family: monospace; font-size: 1rem;"></span>'
             )
-        # Join with a zero-width space between tokens: it is an allowed line-
-        # break point, so lines wrap *between* tokens (a token itself breaks
-        # only via the container's ``overflow-wrap: break-word`` when it alone
-        # exceeds the width), while the spans stay plain inline -- keeping their
-        # backgrounds and the selection outline sized to the text.
+        # A zero-width space is an allowed line-break point, so lines wrap
+        # *between* tokens (a token itself breaks only via the container's
+        # `overflow-wrap: break-word` when it alone exceeds the width), while the
+        # spans stay plain inline, keeping their backgrounds and the selection
+        # outline sized to the text.
         strip = _TokenStrip(
             html="\u200b".join(spans),
             tokens=tokens,
@@ -939,9 +922,8 @@ class OutputViewer(Viewer):
                 "token": [_token_text(tokenizer, token_id) for token_id in ids],
                 "logit": logits.float().tolist(),
                 "probability": probs.float().tolist(),
-                # A copy of the probability, rendered as a bar (see the ``bar``
-                # formatter). The exact value is kept; the formatter truncates
-                # the display.
+                # A copy of the probability, rendered as a bar. The exact value is
+                # kept; the formatter truncates the display.
                 "bar": probs.float().tolist(),
             }
         )
@@ -997,7 +979,7 @@ class OutputViewer(Viewer):
                 )
             )
 
-        # ----- Layer menu (left) ----------------------------------------------
+        # ----- Layer menu (left) ---------------------------------------------
         # Row 0 of the hidden-state tensor is the embedding output; rows 1..N
         # are the decoder layers. The embedding is excluded: for the first-token
         # position it is the embedding of the last prompt token, which is
@@ -1005,8 +987,8 @@ class OutputViewer(Viewer):
         # collapses to a single uninformative point. List the decoder layers
         # with the last on top, so the menu reads deepest-first, defaulting to
         # the last layer.
-        # The hidden-states tab is only built when hidden states were captured,
-        # so ``first_token_hidden_states`` is present on every generation.
+        # The hidden-states tab is only built when hidden states were captured, so
+        # `first_token_hidden_states` is present on every generation.
         num_rows = cast(
             torch.Tensor, self.output.generations[0].first_token_hidden_states
         ).shape[0]
@@ -1025,12 +1007,11 @@ class OutputViewer(Viewer):
             styles={"overflow-y": "auto"},
         )
 
-        # ----- Controls (above the plot) --------------------------------------
-        # Offer only the methods that can run for this prompt count; a method
-        # whose parameter constraints can't be met is omitted entirely
-        # (``RadioButtonGroup`` has no per-option disabling). PCA is always
+        # ----- Controls (above the plot) -------------------------------------
+        # A method whose parameter constraints can't be met is omitted entirely,
+        # since `RadioButtonGroup` has no per-option disabling. PCA is always
         # available, since the tab is only built at all when there are at least
-        # ``_MIN_PROMPTS`` prompts.
+        # `_MIN_PROMPTS` prompts.
         method_options = [
             name
             for name, (_cls, params) in _DR_METHODS.items()
@@ -1064,13 +1045,13 @@ class OutputViewer(Viewer):
             sizing_mode="stretch_width",
         )
 
-        # ----- Plot and legend (right) ----------------------------------------
+        # ----- Plot and legend (right) ---------------------------------------
         plot_pane = pn.pane.Plotly(
             sizing_mode="stretch_width",
             height=600,
-            # Hide the mode bar entirely (its zoom/pan/select tools don't apply
-            # to a fixed dimensionality-reduction scatter) and disable
-            # scroll-wheel zoom, leaving only hover and -- in 3-D -- rotation.
+            # The mode bar's zoom/pan/select tools don't apply to a fixed
+            # dimensionality-reduction scatter, and disabling scroll-wheel zoom
+            # leaves only hover and, in 3-D, rotation.
             config={
                 "displayModeBar": False,
                 "scrollZoom": False,
@@ -1085,9 +1066,8 @@ class OutputViewer(Viewer):
             sizing_mode="stretch_width",
         )
 
-        # Stash the widgets and plot panes so the (async) update handler -- which
-        # receives only the change event -- can read the current selection and
-        # target the right panes.
+        # Stashed so the update handler, which receives only the change event, can
+        # read the current selection and target the right panes.
         self._hs_plot_pane = plot_pane
         self._hs_legend = legend
         self._hs_layer_menu = layer_menu
@@ -1096,18 +1076,18 @@ class OutputViewer(Viewer):
 
         # A monotonic counter identifying the latest requested update. Each
         # interactive run captures its value and, after its (slow) reduction,
-        # redraws only if it is still the latest -- so a superseded run silently
+        # redraws only if it is still the latest, so a superseded run silently
         # discards its stale result instead of overwriting a newer plot.
         self._hs_generation = 0
 
         # Interactive updates: elsewhere an async watcher runs the reduction
         # off the event loop behind a loading overlay; in Colab a *synchronous*
         # watcher is required instead. A coroutine watcher is scheduled by param
-        # as a detached task off the widget's change dispatch, and Colab does
-        # not push the model changes such a task produces -- so the plot would
-        # never update (see ``_on_hidden_states_change_colab``). The synchronous
-        # handler runs inline within the frontend-triggered change dispatch,
-        # whose resulting changes Colab does deliver.
+        # as a detached task off the widget's change dispatch, and Colab does not
+        # push the model changes such a task produces, so the plot would never
+        # update (see `_on_hidden_states_change_colab`). The synchronous handler
+        # runs inline within the frontend-triggered change dispatch, whose
+        # resulting changes Colab does deliver.
         handler = (
             self._on_hidden_states_change_colab
             if _in_colab()
@@ -1119,7 +1099,7 @@ class OutputViewer(Viewer):
 
         # A box-selection in the plot records the selected prompts (and the
         # displayed layer) on the output, exposing them via
-        # ``Output.selected_hidden_states``.
+        # `Output.selected_hidden_states`.
         plot_pane.param.watch(self._on_hidden_states_select, "selected_data")
 
         # Render the initial plot synchronously as part of the complete UI that
@@ -1194,7 +1174,7 @@ class OutputViewer(Viewer):
         """
         self._hs_generation += 1
 
-        # Clear the stale selection (see ``_on_hidden_states_change``).
+        # Clear the stale selection (see `_on_hidden_states_change`).
         self.output._set_hidden_state_selection(None, self._hs_layer_row)
 
         figure, legend_html = self._compute_hidden_states_figure()
@@ -1225,9 +1205,9 @@ class OutputViewer(Viewer):
         Returns:
             A `(figure, legend_html)` tuple.
         """
-        # ``MenuList.active`` is ``int | tuple`` -- for this flat list it is a
-        # single-element tuple like ``(2,)``; normalize to the leading index
-        # (0 when nothing is selected).
+        # `MenuList.active` is `int | tuple`; for this flat list it is a
+        # single-element tuple, so it is normalized to the leading index (0 when
+        # nothing is selected).
         active = self._hs_layer_menu.active
         if isinstance(active, tuple):
             active = active[0] if active else 0
@@ -1239,8 +1219,7 @@ class OutputViewer(Viewer):
         # records the right layer's vectors.
         self._hs_layer_row = row
 
-        # Stack the chosen layer's vector across all prompts into
-        # ``(num_prompts, hidden)``, upcast from the stored fp16 to float32.
+        # Upcast from the stored fp16 to float32.
         vectors = torch.stack(
             [
                 cast(torch.Tensor, gen.first_token_hidden_states)[row]
@@ -1273,23 +1252,20 @@ class OutputViewer(Viewer):
             "n_components": n_components,
             "random_state": _SEED,
             "verbose": False,
-            # Use the pure-PyTorch distance backend. The neighbor-based methods
-            # default to ``backend="faiss"``, but FAISS is an optional (and here
-            # uninstalled) dependency; ``None`` routes to torch operations,
-            # which need no extra package.
+            # The neighbor-based methods default to `backend="faiss"`, but FAISS is
+            # an optional (and here uninstalled) dependency; `None` routes to torch
+            # operations, which need no extra package.
             "backend": None,
         }
-        # The method-specific neighbor parameter (e.g. ``perplexity`` or
-        # ``n_neighbors``), computed for this prompt count. Only runnable
-        # methods are offered, so this is never ``None`` here.
+        # Only runnable methods are offered, so this is never `None` here.
         method_params = params(num_prompts)
         assert method_params is not None
         kwargs.update(method_params)
 
         device = "cuda" if torch.cuda.is_available() else "cpu"
         estimator = estimator_class(**kwargs)
-        # ``fit_transform`` returns a tensor on the compute device; bring the
-        # coordinates back to the CPU for plotting.
+        # `fit_transform` returns a tensor on the compute device, so the
+        # coordinates come back to the CPU for plotting.
         gpu_vectors = vectors.to(device)
         coordinates = estimator.fit_transform(gpu_vectors).detach().to("cpu").float()
         # Free the GPU copies promptly (both the moved-in vectors and, via the
@@ -1336,11 +1312,9 @@ class OutputViewer(Viewer):
         point_colors = [
             group_color[generation.group] for generation in self.output.generations
         ]
-        # Hover text: the full prompt, so points can be identified. Wrapped to
-        # a fixed character width so a long prompt doesn't render as one very
-        # wide tooltip line. See ``_wrap_hover_text`` for how a prompt's own
-        # (intentional) line breaks are kept visually distinct from the breaks
-        # inserted by this wrapping.
+        # The full prompt, so points can be identified. See `_wrap_hover_text` for
+        # how a prompt's own (intentional) line breaks are kept visually distinct
+        # from the breaks the wrapping inserts.
         hover_text = [
             _wrap_hover_text(generation.prompt_text)
             for generation in self.output.generations
@@ -1368,8 +1342,8 @@ class OutputViewer(Viewer):
             )
 
         figure = go.Figure(data=[trace])
-        # A figure carries its own Plotly template, independent of Panel's
-        # ``theme`` (which styles only the Material components).
+        # A figure carries its own Plotly template, independent of Panel's `theme`,
+        # which styles only the Material components.
         template = "plotly_dark" if pn.config.theme == "dark" else "plotly"
         # Points share one trace and are colored per-marker, so Plotly's own
         # (trace-keyed) legend is disabled; the group legend is rendered
@@ -1377,8 +1351,8 @@ class OutputViewer(Viewer):
         figure.update_layout(
             template=template,
             showlegend=False,
-            # ``autoexpand=False`` keeps Plotly from reserving margin space for
-            # axis components (e.g. where the tick labels used to be).
+            # `autoexpand=False` keeps Plotly from reserving margin space for axis
+            # components (e.g. where the tick labels used to be).
             margin={"l": 0, "r": 0, "t": 0, "b": 0, "autoexpand": False},
         )
         # Hide the tick labels and axis titles: the reduced coordinates have no
@@ -1427,7 +1401,7 @@ class OutputViewer(Viewer):
         Returns:
             A Panel layout for inspecting the attention weights.
         """
-        # ----- Prompt selector (top) ------------------------------------------
+        # ----- Prompt selector (top) -----------------------------------------
         labels = self._prompt_labels()
         prompt_select = pmui.Select(
             label="Prompt",
@@ -1438,17 +1412,15 @@ class OutputViewer(Viewer):
             sizing_mode="stretch_width",
         )
 
-        # ----- Layer menu (left) ----------------------------------------------
-        # One entry per captured attention layer, deepest-first, defaulting to
-        # the last. ``prompt_attentions`` is compact (attention layers only), so
-        # a menu position indexes it directly, while the label shows the layer's
-        # *true* (1-based) position from ``attention_layer_indices`` -- which for
-        # a hybrid model is not consecutive.
+        # ----- Layer menu (left) ---------------------------------------------
+        # `prompt_attentions` holds attention layers only, so a menu position
+        # indexes it directly, while the label shows the layer's *true* (1-based)
+        # position from `attention_layer_indices`, which for a hybrid model is not
+        # consecutive.
         first = self.output.generations[0]
         true_indices = cast(list, first.attention_layer_indices)
         num_attn_layers = len(cast(list, first.prompt_attentions))
-        # Menu positions map to compact ``prompt_attentions`` indices, listed
-        # deepest-first.
+        # Listed deepest-first, defaulting to the last.
         self._attn_positions = list(range(num_attn_layers - 1, -1, -1))
         layer_menu = pmui.MenuList(
             items=[
@@ -1462,7 +1434,7 @@ class OutputViewer(Viewer):
             styles={"overflow-y": "auto"},
         )
 
-        # ----- Head selector (above the matrix) -------------------------------
+        # ----- Head selector (above the matrix) ------------------------------
         head_select = pmui.Select(
             label="Head",
             options={"Mean": -1},
@@ -1471,13 +1443,13 @@ class OutputViewer(Viewer):
             sizing_mode="stretch_width",
         )
 
-        # ----- Matrix ---------------------------------------------------------
-        # The matrix Tabulator is recreated (not mutated) on each change: a
-        # fresh table renders wholesale, whereas updating an existing table's
-        # ``value`` diffs and re-patches every cell (slow for a large matrix,
-        # causing a multi-second delay), and construction is also the clean path
-        # for applying the per-matrix ``Styler``. It lives in a stable container
-        # the rebuilds swap into.
+        # ----- Matrix --------------------------------------------------------
+        # The matrix Tabulator is recreated (not mutated) on each change: a fresh
+        # table renders wholesale, whereas updating an existing table's `value`
+        # diffs and re-patches every cell, which is slow enough for a large matrix
+        # to cause a multi-second delay. Construction is also the clean path for
+        # applying the per-matrix `Styler`. It lives in a stable container the
+        # rebuilds swap into.
         matrix_container = pn.Column(sizing_mode="stretch_width")
 
         right = pn.Column(head_select, matrix_container, sizing_mode="stretch_width")
@@ -1546,8 +1518,8 @@ class OutputViewer(Viewer):
             # option's value stays the 0-based index used to slice the
             # attention tensor.
             options[f"Head {head + 1}"] = head
-        # Reset to ``Mean`` whenever the options change, so a stale head index
-        # from a previous layer can't select out of range.
+        # Reset whenever the options change, so a stale head index from a previous
+        # layer can't select out of range.
         self._attn_head_select.options = options
         self._attn_head_select.value = -1
 
@@ -1563,7 +1535,7 @@ class OutputViewer(Viewer):
         attention = cast(list, generation.prompt_attentions)[position]
 
         head = self._attn_head_select.value
-        # ``(num_heads, q, k)`` -> ``(q, k)``: mean over heads, or one head.
+        # `(num_heads, q, k)` becomes `(q, k)`.
         weights = attention.float()
         weights = weights.mean(0) if head == -1 else weights[head]
 
@@ -1578,10 +1550,10 @@ class OutputViewer(Viewer):
         # the maximum: a query attending almost entirely to one key (e.g. the
         # first token, which can only attend to itself, giving 1.0) would
         # otherwise saturate the scale and wash out every subtler weight.
-        # Cells above ``vmax`` simply clip to the deepest color. The percentile
-        # is taken over the finite (lower-triangular) weights only; the NaN
-        # upper triangle is excluded, and a degenerate all-equal matrix falls
-        # back to a positive ``vmax`` so a gradient is still produced.
+        # Cells above `vmax` simply clip to the deepest color. The percentile is
+        # taken over the finite (lower-triangular) weights only; the NaN upper
+        # triangle is excluded, and a degenerate all-equal matrix falls back to a
+        # positive `vmax` so a gradient is still produced.
         finite = weights[~torch.isnan(weights)]
         vmin = 0.0
         vmax = float(torch.quantile(finite, 0.99))
@@ -1592,27 +1564,26 @@ class OutputViewer(Viewer):
         tokens = [
             _token_text(tokenizer, token_id) for token_id in generation.prompt_token_ids
         ]
-        # Columns need unique keys (repeated tokens would collide), so key them
-        # by position; the displayed column title is the plain token (see
-        # ``titles`` below). The row index shows the plain token directly
-        # (duplicate index labels are fine).
+        # Columns need unique keys, which repeated tokens would collide over, so
+        # they are keyed by position; the displayed title is the plain token (see
+        # `titles` below).
         columns = [str(column) for column in range(len(tokens))]
-        # The row index shows the token directly, but a Styler requires unique
-        # index labels (repeated tokens are common), so disambiguate duplicates
-        # with trailing zero-width spaces -- invisible, so each row still reads
-        # as its token.
+        # The row index shows the token directly, but a Styler requires unique index
+        # labels and repeated tokens are common, so duplicates are disambiguated
+        # with trailing zero-width spaces, which are invisible and so leave each row
+        # still reading as its token.
         index = [token + "\u200b" * position for position, token in enumerate(tokens)]
 
-        # ``index``/``columns`` are typed as ``Axes``, which does not admit a
-        # plain ``list[str]``; cast to satisfy the checker.
+        # `index`/`columns` are typed as `Axes`, which does not admit a plain
+        # `list[str]`, so they are cast to satisfy the checker.
         frame = pd.DataFrame(
             weights.numpy(),
             index=cast(Any, index),
             columns=cast(Any, columns),
         )
-        # Only the background gradient is taken from the ``Styler``; Panel
-        # ignores a styler's ``.format``, so the fixed three-decimal display is
-        # done with a Tabulator number formatter (below) instead.
+        # Only the background gradient is taken from the `Styler`; Panel ignores a
+        # styler's `.format`, so the fixed three-decimal display is done with a
+        # Tabulator number formatter (below) instead.
         red, green, blue = _ATTENTION_GRADIENT_RGB
         span = vmax - vmin
 
@@ -1620,25 +1591,20 @@ class OutputViewer(Viewer):
             # Masked causal cells (no score).
             if pd.isna(value):
                 return _ATTENTION_MASK_STYLE
-            # Normalize the weight to ``0..1`` against the (clipped) scale, then
-            # map to an opacity. The top of the range clips to ``_MAX_ALPHA``.
+            # Normalized against the (clipped) scale, then mapped to an opacity.
+            # The top of the range clips to `_ATTENTION_GRADIENT_MAX_ALPHA`.
             fraction = (float(value) - vmin) / span if span > 0 else 0.0
             alpha = max(0.0, min(fraction, 1.0)) * _ATTENTION_GRADIENT_MAX_ALPHA
             return f"background-color: rgba({red}, {green}, {blue}, {alpha:.3f});"
 
         styler = frame.style.map(_cell_style)
 
-        # Column titles show the plain token (the field is the position); the
-        # index (corner) header names the two axes with direction arrows --
-        # ``Key \u2192`` (columns go right) above ``\u2193 Query`` (rows go
-        # down) -- each arrow bound to its word so the meaning survives
-        # wrapping. Titles render as HTML, so the ``<br>`` forces the two lines,
-        # and the token titles are escaped (a tag-like token such as
-        # ``<think>`` would otherwise vanish); the row index renders as text and
-        # needs no escaping. A fresh Tabulator is built from the ``Styler`` and
-        # swapped in (see ``_build_attentions_tab``).
-        # ``Key`` inherits the column-title color; ``Query`` is colored inline
-        # to match the row headers.
+        # The index (corner) header names the two axes with direction arrows, each
+        # arrow bound to its word so the meaning survives wrapping. Titles render as
+        # HTML, so the `<br>` forces the two lines, and the token titles are escaped
+        # (a tag-like token such as `<think>` would otherwise vanish); the row index
+        # renders as text and needs no escaping. `Key` inherits the column-title
+        # color; `Query` is colored inline to match the row headers.
         titles = {
             "index": (
                 "Key \u2192<br><br>"
@@ -1647,12 +1613,12 @@ class OutputViewer(Viewer):
             )
         }
         titles.update((col, html.escape(token)) for col, token in zip(columns, tokens))
-        # Fixed three decimals so trailing zeros keep the numbers aligned; the
-        # blank causal upper triangle (NaN) renders empty. A bokeh
-        # ``NumberFormatter`` (passed as an object, not a Tabulator ``{"type":
-        # ...}`` dict) is used because it honors ``nan_format`` -- the Tabulator
-        # ``money`` formatter ignores it and shows ``NaN``. Centered to match
-        # the cell centering applied by ``_ATTENTION_MATRIX_STYLESHEET``.
+        # Fixed three decimals so trailing zeros keep the numbers aligned, and the
+        # blank causal upper triangle renders empty. A bokeh `NumberFormatter`
+        # (passed as an object, not a Tabulator `{"type": ...}` dict) is used
+        # because it honors `nan_format`, which the Tabulator `money` formatter
+        # ignores in favor of showing `NaN`. Centered to match the cell centering
+        # applied by `_ATTENTION_MATRIX_STYLESHEET`.
         formatters = {
             col: NumberFormatter(format="0.000", nan_format="", text_align="center")
             for col in columns
@@ -1689,8 +1655,8 @@ class OutputViewer(Viewer):
             titles=titles,
             formatters=formatters,
             configuration=configuration,
-            # A uniform fixed column width reads as a clean grid; ``fit_data``
-            # sizing looked ragged.
+            # A uniform fixed column width reads as a clean grid; `fit_data` sizing
+            # looked ragged.
             widths=76,
             disabled=True,
             selectable=False,
@@ -1756,24 +1722,23 @@ class OutputViewer(Viewer):
         """
 
         def _capture_colab(event: Any) -> None:
-            # A *synchronous* handler, used only in Colab. A coroutine handler
-            # (as used elsewhere) is scheduled by param as a detached task off
-            # the button's ``clicks`` watcher dispatch, and Colab does not push
-            # the model changes such a task produces -- so the capture would
-            # happen but the rebuilt tabs would never reach the browser. Run
-            # synchronously instead: the capture and tab rebuild then execute
-            # inline within the frontend-triggered ``clicks`` dispatch, whose
-            # resulting changes Colab does deliver. The loading overlays are
-            # skipped because showing them relies on a mid-handler push Colab
-            # cannot perform anyway; the UI simply blocks until the rebuilt
-            # tabs appear.
+            # A *synchronous* handler, used only in Colab. A coroutine handler (as
+            # used elsewhere) is scheduled by param as a detached task off the
+            # button's `clicks` watcher dispatch, and Colab does not push the model
+            # changes such a task produces, so the capture would happen but the
+            # rebuilt tabs would never reach the browser. Running synchronously
+            # keeps the capture and tab rebuild inline within the frontend-triggered
+            # `clicks` dispatch, whose resulting changes Colab does deliver. The
+            # loading overlays are skipped because showing them relies on a
+            # mid-handler push Colab cannot perform anyway; the UI simply blocks
+            # until the rebuilt tabs appear.
             self.output._capture_signal(signal)
             self._rebuild_tab(signal)
 
         async def _capture(event: Any) -> None:
-            # A coroutine so the loading states set below are flushed to the
-            # browser (at the ``await`` yield) before the blocking re-run runs;
-            # a synchronous handler would only push the final, cleared state.
+            # A coroutine, so the loading states set below are flushed to the
+            # browser (at the `await` yield) before the blocking re-run runs; a
+            # synchronous handler would only push the final, cleared state.
             button.loading = True
             # Block the whole viewer: capturing rebuilds every tab, so the user
             # must not interact with the stale UI while that happens.
@@ -1841,13 +1806,11 @@ class OutputsViewer(Viewer):
         self.outputs = outputs
         super().__init__(**params)
 
-        # Build a distinct display label for each output, keyed on its
-        # producing model's ``source``, mapping it to a persistent
-        # ``OutputViewer``. Several outputs can share the same source (e.g. the
-        # same checkpoint loaded twice with different kwargs), so duplicate
-        # labels are disambiguated with a positional suffix to keep the
-        # select's options -- and thus its selection -- unambiguous. The
-        # viewers are created once and reused, so per-output UI state (active
+        # Labels are keyed on the producing model's `source`. Several outputs can
+        # share the same source (e.g. the same checkpoint loaded twice with
+        # different kwargs), so duplicates are disambiguated with a positional
+        # suffix to keep the select's options (and thus its selection) unambiguous.
+        # The viewers are created once and reused, so per-output UI state (active
         # tab and any captured signals) persists across switching.
         self._viewers: dict[str, OutputViewer] = {}
         label_counts: Counter[str] = Counter(
@@ -1863,9 +1826,8 @@ class OutputsViewer(Viewer):
             # each inner viewer is constructed without a gate of its own.
             self._viewers[label] = OutputViewer(output, standalone=False)
 
-        # A stable wrapper column that mounts every ``OutputViewer`` at once
-        # (see ``_build_all``); they overlap in a stable stack sized by the
-        # tallest viewer, and the select switches which one is visible.
+        # Every viewer is mounted at once, overlapping in a stack sized by the
+        # tallest, and the select switches which one is visible.
         self._viewer_container = pn.Column(sizing_mode="stretch_width")
 
         self._select = pmui.Select(
@@ -1875,18 +1837,15 @@ class OutputsViewer(Viewer):
             margin=(15, 10, 5, 10),
             sizing_mode="stretch_width",
         )
-        # The switch happens client-side: a JS callback on the select
-        # (attached in ``_build_all``) toggles the pre-built viewers'
-        # visibility directly in the browser, so the displayed output changes
-        # in the same frame as the selection -- regardless of whether (or
-        # when) the change event reaches the kernel over the notebook's
-        # unreliable comm channel. The browser is the *sole* writer of these
-        # visibilities; there is deliberately no Python watcher mirroring the
-        # switch (see ``_link_switch_stack``).
+        # The switch happens client-side (the callback is attached in
+        # `_build_all`), so the displayed output changes in the same frame as the
+        # selection, regardless of whether (or when) the change event reaches the
+        # kernel over the notebook's unreliable comm channel. The browser is the
+        # *sole* writer of these visibilities; there is deliberately no Python
+        # watcher mirroring the switch.
 
-        # The overall content container (select + every pre-built viewer).
-        # ``_LoadingGate`` below covers it during initial frontend mounting;
-        # later output switches are instant client-side visibility toggles.
+        # `_LoadingGate` below covers this during initial frontend mounting; later
+        # output switches are instant client-side visibility toggles.
         self._container = pn.Column(
             self._select,
             self._viewer_container,
@@ -1912,10 +1871,9 @@ class OutputsViewer(Viewer):
             children=[viewer._container for viewer in self._viewers.values()],
             active=list(self._viewers).index(selected),
         )
-        # The client-side switch (see ``__init__``). Registered here, just
-        # before the mount below, and not earlier: Panel resolves the callback's
-        # container references to their front-end models when it processes the
-        # rendered tree. The mount right after this triggers that processing.
+        # Registered here, just before the mount below, and not earlier: Panel
+        # resolves the callback's container references to their front-end models
+        # when it processes the rendered tree, which the mount triggers.
         _link_switch_stack(
             self._select,
             "value",

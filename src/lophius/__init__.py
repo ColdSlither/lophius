@@ -66,8 +66,7 @@ def is_dark() -> bool:
         `True` when the frontend is in dark mode.
     """
     if _in_colab():
-        # Special handling for Colab, which is not supported
-        # by jupyter_dark_detect.
+        # Colab is not supported by `jupyter_dark_detect`.
         import google.colab.output  # ty:ignore[unresolved-import]
 
         return google.colab.output.eval_js(
@@ -105,13 +104,13 @@ def init() -> None:
 
         google.colab.output.enable_custom_widget_manager()
 
-        # Suppress Bokeh's "reference already known" warning, which is an
-        # expected artifact of the ipywidgets comm path Panel uses in Colab:
-        # Document patches round-trip through the same document, so the
-        # deserializer sees definitions for models it already holds. Panel
-        # itself silences this exact warning for VSCode (which uses the same
-        # comm path) via ``_ignore_bokeh_warnings``, but omits it for the
-        # Colab branch; this applies the identical filter there.
+        # Bokeh's "reference already known" warning is an expected artifact of
+        # the ipywidgets comm path Panel uses in Colab: document patches
+        # round-trip through the same document, so the deserializer sees
+        # definitions for models it already holds. Panel itself silences this
+        # exact warning for VSCode (which uses the same comm path) via
+        # `_ignore_bokeh_warnings`, but omits it for the Colab branch; this
+        # applies the identical filter there.
         import warnings
 
         from bokeh.util.warnings import BokehUserWarning
@@ -153,11 +152,10 @@ def init() -> None:
     )
 
     pn.config.raw_css.append(_CSS_PATH.read_text())
-    # Append the module color-coding rules, which are generated from the role
-    # table and the shared Material palette so they stay in sync with them.
+    # The module color-coding rules are generated from the role table and the
+    # shared Material palette, so they stay in sync with them.
     pn.config.raw_css.append(_module_color_css())
     if dark:
-        # Append the dark-theme overrides.
         pn.config.raw_css.append(_DARK_CSS_PATH.read_text())
         pn.config.raw_css.append(_JSONEDITOR_DARK_CSS_PATH.read_text())
 
@@ -212,9 +210,9 @@ def load(
             specifications.
     """
     if isinstance(models, list):
-        # ``isinstance`` leaves a ``PathLike & list`` intersection in the
-        # narrowed type (``os.PathLike`` is not provably disjoint from
-        # ``list``), so cast back to the validated list type.
+        # `isinstance` leaves a `PathLike & list` intersection in the narrowed
+        # type (`os.PathLike` is not provably disjoint from `list`), so cast back
+        # to the validated list type.
         return Models(cast(list[ModelSpec], models), model_kwargs, tokenizer_kwargs)
     return Model(models, model_kwargs, tokenizer_kwargs)
 

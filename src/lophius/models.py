@@ -28,10 +28,10 @@ from torch.nn import Module, ModuleList
 from tqdm.auto import tqdm
 
 # These symbols are imported from their defining submodules rather than from the
-# top-level ``transformers`` package. At runtime ``transformers`` replaces itself
-# with a ``_LazyModule`` whose ``__getattr__`` is typed as ``Any``; importing
-# through it would taint every annotation with ``Unknown`` (e.g. resolving
-# ``PreTrainedModel`` as ``PreTrainedModel | Unknown``). Importing from the
+# top-level `transformers` package. At runtime `transformers` replaces itself
+# with a `_LazyModule` whose `__getattr__` is typed as `Any`; importing through
+# it would taint every annotation with `Unknown` (e.g. resolving
+# `PreTrainedModel` as `PreTrainedModel | Unknown`). Importing from the
 # submodules directly bypasses that fallback and yields precise types.
 from transformers.configuration_utils import PretrainedConfig
 from transformers.generation.streamers import TextIteratorStreamer
@@ -51,15 +51,15 @@ from .prompts import Prompts
 from .shared import _SEED, _free_memory, _is_oom_error
 
 if TYPE_CHECKING:
-    # Imported for annotations only. At runtime ``generate`` imports these
-    # lazily from ``outputs`` (which imports ``Model`` from this module),
-    # so a top-level import here would create a circular import.
+    # Imported for annotations only. At runtime `generate` imports these lazily
+    # from `outputs` (which imports `Model` from this module), so a top-level
+    # import here would create a circular import.
     from .outputs import Generation, Output, Outputs
 
-# Substrings used to heuristically classify modules by their role. These two
-# are used by ``Model`` itself (to enumerate attention and normalization
-# classes); the remaining role hints and the classification table they feed
-# live in ``models_ui`` alongside the UI that consumes them.
+# Substrings used to heuristically classify modules by their role. These two are
+# used by `Model` itself (to enumerate attention and normalization classes); the
+# remaining role hints and the classification table they feed live in
+# `models_ui` alongside the UI that consumes them.
 _ATTENTION_NAME_HINTS: tuple[str, ...] = ("attention", "attn")
 _NORM_NAME_HINTS: tuple[str, ...] = ("norm", "layernorm", "rmsnorm")
 
@@ -95,8 +95,8 @@ def _model_class(
             if the configuration contains a vision sub-configuration, otherwise
             [`AutoModelForCausalLM`][transformers.AutoModelForCausalLM].
     """
-    # ``get_config_dict`` returns a ``(config_dict, unused_kwargs)`` tuple; only
-    # the config dictionary itself is relevant for detecting a vision component.
+    # Only the config dictionary itself is relevant for detecting a vision
+    # component, not the unused kwargs `get_config_dict` also returns.
     config_dict, _ = PretrainedConfig.get_config_dict(pretrained_model_name_or_path)
 
     if _has_vision_config(config_dict):
@@ -106,8 +106,8 @@ def _model_class(
 
 
 # The label used for the implicit, sole prompt group when the caller passes the
-# prompts in one of the ungrouped forms (a string, a list, or a ``Prompts``)
-# rather than the labeled ``dict`` form. An empty label signals that no real
+# prompts in one of the ungrouped forms (a string, a list, or a `Prompts`)
+# rather than the labeled `dict` form. An empty label signals that no real
 # prompt groups exist.
 _DEFAULT_PROMPT_GROUP = ""
 
@@ -135,14 +135,13 @@ def _normalize_prompts(
             forms.
         ValueError: If no prompts are given, or all prompts are empty/inactive.
     """
-    # Normalize to a list of ``(label, group)`` entries. The ungrouped forms
-    # fold into a single group with the empty label; the ``dict`` form keeps its
-    # explicit labels. Annotating the entry type keeps the keys a plain ``str``
-    # when the two shapes are unified.
+    # The ungrouped forms fold into a single group with the empty label; the
+    # `dict` form keeps its explicit labels. Annotating the entry type keeps the
+    # keys a plain `str` when the two shapes are unified.
     labeled_groups: list[tuple[str, str | list[str] | Prompts]]
     if isinstance(prompts, dict):
-        # ``isinstance`` narrows the value type to ``object``, so cast back to
-        # the validated dict type before reading its items.
+        # `isinstance` narrows the value type to `object`, so cast back to the
+        # validated dict type before reading its items.
         groups = cast(dict[str, str | list[str] | Prompts], prompts)
         labeled_groups = list(groups.items())
     else:
@@ -153,9 +152,9 @@ def _normalize_prompts(
         if isinstance(group, str):
             texts: Iterable[str] = [group]
         elif isinstance(group, Prompts):
-            # Iterating a ``Prompts`` yields only its active prompts. Snapshot
-            # them into a list so the prompts to generate for are fixed at call
-            # time, immune to any later change to the active flags.
+            # Iterating a `Prompts` yields only its active prompts. Snapshotting
+            # them fixes the prompts to generate for at call time, immune to any
+            # later change to the active flags.
             texts = list(group)
         elif isinstance(group, list):
             texts = group
@@ -240,11 +239,10 @@ class Model:
                 tokenizer has neither a pad token nor an EOS token to use in its
                 place.
         """
-        # Remember where the model came from (a Hub identifier or local path).
         self.source = os.fspath(pretrained_model_name_or_path)
 
-        # Preserve the caller-supplied kwargs so they can be reapplied on every
-        # reload. Copy them to decouple from the caller's dictionaries.
+        # Preserved so they can be reapplied on every reload, and copied to
+        # decouple from the caller's dictionaries.
         self.model_kwargs = dict(model_kwargs) if model_kwargs else {}
         self.tokenizer_kwargs = dict(tokenizer_kwargs) if tokenizer_kwargs else {}
 
@@ -276,8 +274,8 @@ class Model:
                 automatic `dtype`/`device_map` defaults, overridden by the
                 caller-supplied `model_kwargs`.
         """
-        # Automatic dtype selection and device placement, used only for keys the
-        # caller did not override in ``model_kwargs``.
+        # Automatic dtype selection and device placement, applied only for keys
+        # the caller did not override.
         kwargs: dict[str, Any] = {"dtype": "auto", "device_map": "auto"}
         kwargs.update(self.model_kwargs)
         return kwargs
@@ -292,10 +290,8 @@ class Model:
             ValueError: If the tokenizer has neither a pad token nor an EOS token
                 to use in its place.
         """
-        # Fallback for tokenizers that don't declare a special pad token: reuse
-        # the EOS token. If there is no EOS token either we can't construct a
-        # usable pad token, so fail loudly rather than leave padding silently
-        # broken.
+        # With no EOS token to fall back on there is no usable pad token, so this
+        # fails loudly rather than leaving padding silently broken.
         if self.tokenizer.pad_token is None:
             if self.tokenizer.eos_token is None:
                 raise ValueError(
@@ -304,10 +300,9 @@ class Model:
                 )
             self.tokenizer.pad_token = self.tokenizer.eos_token
 
-        # Always use left-padding during generation.
-        # Right-padding causes problems with batched inference because pad
-        # tokens follow the prompt for shorter prompts, which doesn't match
-        # the text structure the model was trained on.
+        # Right-padding causes problems with batched inference because pad tokens
+        # follow the prompt for shorter prompts, which doesn't match the text
+        # structure the model was trained on.
         self.tokenizer.padding_side = "left"
 
     def reload(self) -> None:
@@ -328,17 +323,16 @@ class Model:
         The tokenizer is left untouched, as it is unaffected by the model
         configuration.
         """
-        # Reapply the original loading kwargs (with the ``"auto"``
-        # dtype/device_map defaults) so custom behavior is preserved.
+        # Reapplying the original loading kwargs preserves any custom behavior.
         kwargs = self._model_load_kwargs()
-        # Capture the current (edited) configuration before it is superseded;
-        # ``self.config`` reads through to ``self.model.config``, which is about
-        # to be replaced. This reload-specific config always wins over any
-        # ``config`` the caller may have supplied in ``model_kwargs``.
+        # Captured before it is superseded: `self.config` reads through to
+        # `self.model.config`, which is about to be replaced. This
+        # reload-specific config always wins over any the caller may have
+        # supplied in `model_kwargs`.
         kwargs["config"] = self.config
-        # Reinitialize (rather than reject) any weights whose shapes no longer
-        # match after structural edits, so dimensional changes such as a
-        # different ``hidden_size`` actually take effect.
+        # Reinitializing (rather than rejecting) weights whose shapes no longer
+        # match after structural edits is what lets dimensional changes such as a
+        # different `hidden_size` actually take effect.
         kwargs["ignore_mismatched_sizes"] = True
 
         self.model = _model_class(self.source).from_pretrained(self.source, **kwargs)
@@ -359,12 +353,10 @@ class Model:
             ValueError: If no tokenizer could be loaded, or the rebuilt tokenizer
                 has neither a pad token nor an EOS token to use in its place.
         """
-        # Capture the current (edited) construction kwargs before the tokenizer
-        # is superseded, and pass them as overrides so edits take effect. Any
-        # kwargs loaded from the source's tokenizer config are overridden by
-        # these, while unspecified ones keep their on-disk values. The
-        # caller-supplied ``tokenizer_kwargs`` are layered on last so they are
-        # preserved across reloads and take precedence over the edited config.
+        # Captured before the tokenizer is superseded, and passed as overrides so
+        # the edits take effect; kwargs left unspecified keep their on-disk
+        # values. The caller-supplied `tokenizer_kwargs` are layered on last so
+        # they survive reloads and take precedence over the edited config.
         overrides = dict(self.tokenizer_config)
         overrides.update(self.tokenizer_kwargs)
 
@@ -411,16 +403,13 @@ class Model:
             ValueError: If the tokenizer does not define a chat template, so the
                 conversation cannot be formatted.
         """
-        # Build the (system-prefixed, context-truncated) conversation shared
-        # with ``generate``.
         conversation = self._build_conversation(
             messages, system_prompt, max_context_tokens
         )
 
-        # Render the conversation into model inputs via the chat template,
-        # appending a generation prompt so the model continues as the assistant.
-        # ``return_dict=True`` with ``return_tensors="pt"`` yields a
-        # ``BatchEncoding``, but the overloads don't narrow the declared union
+        # A generation prompt is appended so the model continues as the
+        # assistant. `return_dict=True` with `return_tensors="pt"` yields a
+        # `BatchEncoding`, but the overloads don't narrow the declared union
         # return type on those arguments, so cast to the concrete type.
         inputs = cast(
             BatchEncoding,
@@ -431,32 +420,31 @@ class Model:
                 return_dict=True,
             ),
         )
-        # Place the inputs on the same device as the model's parameters so the
-        # forward pass doesn't fail on a device mismatch.
+        # The forward pass would fail on a device mismatch.
         inputs = inputs.to(self.model.device)
 
-        # ``skip_prompt`` drops the prompt tokens from the stream so only the
-        # newly generated reply is yielded; ``skip_special_tokens`` keeps
-        # control tokens (e.g. the EOS marker) out of the displayed text.
+        # `skip_prompt` leaves only the newly generated reply in the stream;
+        # `skip_special_tokens` keeps control tokens (e.g. the EOS marker) out of
+        # the displayed text.
         streamer = TextIteratorStreamer(
             self.tokenizer,
             skip_prompt=True,
             skip_special_tokens=True,
         )
 
-        # A sensible default cap on the reply length, applied only when the
-        # caller has not specified one.
+        # A sensible default cap on the reply length, applied only when the caller
+        # has not specified one.
         kwargs: dict[str, Any] = {"max_new_tokens": 512}
         kwargs.update(generation_kwargs or {})
         kwargs.update(inputs)
         kwargs["streamer"] = streamer
 
-        # ``generate`` blocks until generation finishes, so run it on a
-        # background thread and consume the streamer's queue here. The thread is
-        # a daemon so it can't keep the process alive if generation outlives the
-        # caller (e.g. the reply is never fully consumed). ``generate`` is
-        # reached via dynamic submodule attribute lookup, which types as
-        # ``Tensor | Module``; cast to a callable so it is accepted as a target.
+        # `generate` blocks until generation finishes, so it runs on a background
+        # thread while the streamer's queue is consumed here. The thread is a
+        # daemon so it can't keep the process alive if generation outlives the
+        # caller (e.g. the reply is never fully consumed). `generate` is reached
+        # via dynamic submodule attribute lookup, which types as
+        # `Tensor | Module`, so it is cast to a callable to be accepted here.
         thread = Thread(
             target=cast(Callable[..., Any], self.model.generate),
             kwargs=kwargs,
@@ -491,7 +479,7 @@ class Model:
         while len(conversation) > keep_leading and (
             self._prompt_length(conversation) > max_context_tokens
         ):
-            # Drop the oldest message that isn't protected by ``keep_leading``.
+            # The oldest message that isn't protected by `keep_leading`.
             del conversation[keep_leading]
         return conversation
 
@@ -528,16 +516,13 @@ class Model:
                 "conversation cannot be formatted for chat."
             )
 
-        # Prepend the system prompt (if any) as a leading ``system`` message, so
-        # it becomes part of the templated conversation. A separate list is
-        # built rather than mutating the caller's ``messages``.
+        # A separate list, so the caller's `messages` is not mutated.
         conversation = list(messages)
         if system_prompt:
             conversation = [{"role": "system", "content": system_prompt}, *conversation]
 
-        # Drop the oldest turns until the rendered prompt fits the context
-        # budget, always keeping the (leading) system prompt so the model's
-        # instructions survive truncation.
+        # The system prompt is always kept, so the model's instructions survive
+        # truncation.
         if max_context_tokens is not None:
             conversation = self._truncate_to_context(
                 conversation,
@@ -664,8 +649,8 @@ class Model:
                 if `top_logits` is not positive, if the tokenizer does not
                 left-pad, or if the tokenizer has no chat template.
         """
-        # Imported lazily to break the circular import: ``outputs`` imports
-        # ``Model`` from this module for its stored reference and annotations.
+        # Imported lazily to break the circular import: `outputs` imports `Model`
+        # from this module for its stored reference and annotations.
         from .outputs import Output
 
         if batch_size is not None and batch_size < 1:
@@ -674,12 +659,12 @@ class Model:
         if top_logits < 1:
             raise ValueError("'top_logits' must be a positive integer.")
 
-        # The result-slicing in ``Generation._from_batch`` assumes left-padding
-        # throughout: it relies on every prompt in a batch being right-aligned
-        # so that generation begins at the same column and the last prompt
-        # position is the same column for every sequence. ``_configure_tokenizer``
-        # sets this, but the user may have changed it, so fail loudly rather
-        # than silently slice the wrong positions.
+        # The result-slicing in `Generation._from_batch` assumes left-padding
+        # throughout: it relies on every prompt in a batch being right-aligned so
+        # that generation begins at the same column and the last prompt position
+        # is the same column for every sequence. `_configure_tokenizer` sets this,
+        # but the user may have changed it since, so this fails loudly rather than
+        # silently slicing the wrong positions.
         if self.tokenizer.padding_side != "left":
             raise ValueError(
                 "generate() requires a left-padding tokenizer (padding_side == "
@@ -687,36 +672,30 @@ class Model:
                 "generation and its output slicing depend on left-padding."
             )
 
-        # Flatten every accepted prompt form into ``(group, prompt)`` pairs,
-        # honoring the active flag of any ``Prompts``.
         pairs = _normalize_prompts(prompts)
 
         # A sensible default cap on the completion length, applied only when the
-        # caller has not specified one. The remaining generation kwargs are
-        # resolved once and stored on the ``Output`` so it records exactly how
-        # it was produced (see the circular-reference note in the design).
+        # caller has not specified one. The kwargs are resolved once here and
+        # stored on the `Output`, so it records exactly how it was produced.
         resolved_generation_kwargs: dict[str, Any] = {"max_new_tokens": 512}
         resolved_generation_kwargs.update(generation_kwargs or {})
 
-        # Fix the seed so generation is fully deterministic, regardless of the
-        # sampling parameters in ``generation_kwargs``. This matters when a
-        # later capturing re-run splices logits into an existing ``Output``:
-        # logits are indexed by generated token, so the re-run must reproduce
-        # the exact same completions for them to line up. (Hidden states and
-        # prompt attentions depend only on the prompt, so they would splice
-        # correctly regardless; seeding also makes the completions themselves
-        # reproducible.) Determinism holds only for a fixed batch size, since
-        # batching can subtly change sampling. ``set_seed`` seeds every relevant
+        # Determinism matters when a later capturing re-run splices logits into an
+        # existing `Output`: logits are indexed by generated token, so the re-run
+        # must reproduce the exact same completions for them to line up. (Hidden
+        # states and prompt attentions depend only on the prompt, so they would
+        # splice correctly regardless; seeding also makes the completions
+        # themselves reproducible.) It holds only for a fixed batch size, since
+        # batching can subtly change sampling. `set_seed` covers every relevant
         # backend (Python, NumPy, and Torch CPU/CUDA), not just Torch.
         set_seed(_SEED)
 
-        # Generation runs in up to two passes. The primary pass produces the
-        # completions and, if requested, the per-token logits at the full
-        # requested length. Hidden states and attentions are deliberately *not*
-        # captured here: the model returns them for every generated position, so
-        # retaining a long completion's worth would exhaust memory. They come
-        # entirely from the prefill step instead, captured in a second pass
-        # capped at a single new token (see below).
+        # The primary pass produces the completions and, if requested, the
+        # per-token logits at the full requested length. Hidden states and
+        # attentions are deliberately *not* captured here: the model returns them
+        # for every generated position, so retaining a long completion's worth
+        # would exhaust memory. They come entirely from the prefill step instead,
+        # captured in a second pass capped at a single new token (see below).
         generations, used_batch_size = self._generate_pass(
             pairs,
             system_prompt,
@@ -729,20 +708,18 @@ class Model:
             top_logits=top_logits,
         )
 
-        # Prefill pass: capture the requested prompt-only signals with a single
-        # new token, then splice them into the primary generations (aligned by
-        # prompt, since these signals depend only on the prompt). This keeps the
-        # heavy hidden-state/attention tensors small regardless of completion
-        # length. Its discovered batch size is discarded -- only the primary
+        # Capping the prefill pass at a single new token keeps the heavy
+        # hidden-state/attention tensors small regardless of completion length.
+        # The spliced signals align by prompt, since they depend only on the
+        # prompt. This pass's discovered batch size is discarded; only the primary
         # pass's is stored, since that is what a logits re-run must reuse.
         if return_hidden_states or return_attentions:
-            # Only ``max_new_tokens=1`` matters here. These signals come purely
-            # from the forward pass over the prompt, which no generation kwarg
-            # alters: every kwarg governs token selection, stopping, or caching
-            # -- never the prompt's activations -- and the single generated
-            # token is discarded anyway. So the original kwargs are deliberately
-            # dropped. (The one forward-pass-affecting choice, the attention
-            # implementation, is handled separately by ``_eager_attention``.)
+            # The original kwargs are deliberately dropped. These signals come
+            # purely from the forward pass over the prompt, which no generation
+            # kwarg alters: every kwarg governs token selection, stopping, or
+            # caching, never the prompt's activations, and the single generated
+            # token is discarded anyway. (The one forward-pass-affecting choice,
+            # the attention implementation, is handled by `_eager_attention`.)
             prefill_generations, _ = self._generate_pass(
                 pairs,
                 system_prompt,
@@ -857,7 +834,7 @@ class Model:
             return
 
         previous = self.attention_implementation
-        # ``set_attn_implementation`` is the supported way to switch a loaded
+        # `set_attn_implementation` is the supported way to switch a loaded
         # model's attention backend; guarded because not every model exposes it.
         with suppress(Exception):
             self.model.set_attn_implementation("eager")
@@ -906,11 +883,13 @@ class Model:
                 memory.
         """
         num_prompts = len(pairs)
-        # Start with the fewest batches whose balanced size doesn't exceed the
-        # sensible maximum: the smallest ``k`` with ``ceil(N / k) <= max``.
+        # The fewest batches whose balanced size doesn't exceed the sensible
+        # maximum, since fewer batches means less overhead.
         num_batches = max(1, math.ceil(num_prompts / _MAX_SENSIBLE_BATCH_SIZE))
         while True:
-            # The balanced batch size for splitting ``N`` prompts into ``k``.
+            # Splitting into equal batches (rather than a large first batch and a
+            # small remainder) avoids an oversized batch becoming compute-bound
+            # and slowing the whole run.
             size = math.ceil(num_prompts / num_batches)
             try:
                 return (
@@ -932,8 +911,10 @@ class Model:
                 # fatal; only memory pressure with room left to shrink retries.
                 if not _is_oom_error(error) or size == 1:
                     raise
-                # Free the failed pass's memory and split into one more batch,
-                # which lowers the balanced size, before retrying the pass.
+                # One more batch lowers the balanced size. Because every batch in
+                # a pass is the same size, the first is representative, so a pass
+                # that clears its first batch clears them all and the search
+                # settles quickly.
                 _free_memory()
                 num_batches += 1
 
@@ -1021,13 +1002,12 @@ class Model:
             One [`Generation`][lophius.outputs.Generation] per prompt in `batch`,
                 in order.
         """
-        # Imported lazily to break the circular import (see ``generate``).
+        # Imported lazily to break the circular import (see `generate`).
         from .outputs import Generation, _TopLogitsCapturer
 
-        # Render each prompt as a single user turn through the shared
-        # conversation builder, so the system prompt is prepended exactly as in
-        # ``stream_chat``. No context truncation is applied: a prompt is a
-        # single turn, so truncation could only discard the prompt itself.
+        # Going through the shared conversation builder prepends the system prompt
+        # exactly as in `stream_chat`. No context truncation is applied: a prompt
+        # is a single turn, so truncation could only discard the prompt itself.
         rendered = [
             self.tokenizer.apply_chat_template(
                 self._build_conversation(
@@ -1041,9 +1021,9 @@ class Model:
             for _group, prompt in batch
         ]
 
-        # Tokenize the whole batch at once. The tokenizer left-pads (see
-        # ``_configure_tokenizer``), so every sequence is right-aligned and the
-        # generated tokens start at the same column across the batch.
+        # The tokenizer left-pads (see `_configure_tokenizer`), so every sequence
+        # is right-aligned and the generated tokens start at the same column
+        # across the batch.
         inputs = cast(
             BatchEncoding,
             self.tokenizer(
@@ -1060,13 +1040,12 @@ class Model:
         kwargs["output_hidden_states"] = return_hidden_states
         kwargs["output_attentions"] = return_attentions
 
-        # Logits are captured through a processor rather than
-        # ``output_logits``: it keeps only the top-k per step (moved straight to
-        # the CPU), instead of retaining every step's full vocabulary tensor.
-        # It is prepended to any caller-supplied ``logits_processor`` so it runs
-        # first -- before those and before the sampling warpers
-        # (temperature/top-p/...) -- and therefore sees the raw logits, while
-        # the caller's own processors still run afterwards.
+        # A processor is used rather than `output_logits`, which would retain
+        # every step's full vocabulary tensor instead of just the top-k. It is
+        # prepended to any caller-supplied `logits_processor` so it runs first,
+        # ahead of those and of the sampling warpers (temperature/top-p/...), and
+        # therefore sees the raw logits; the caller's own processors still run
+        # afterwards.
         logits_capturer = None
         if return_logits:
             logits_capturer = _TopLogitsCapturer(top_logits)
@@ -1075,13 +1054,13 @@ class Model:
                 *kwargs.get("logits_processor", []),
             ]
 
-        # Inference only: disable autograd so no computation graph is retained,
-        # which both speeds generation up and avoids holding activations alive.
+        # Retaining no computation graph both speeds generation up and avoids
+        # holding activations alive.
         with torch.inference_mode():
             result = cast(Callable[..., Any], self.model.generate)(**kwargs)
 
-        # The number of prompt columns (all sequences share it after padding),
-        # used to separate prompt tokens from generated ones when slicing.
+        # All sequences share this after padding, so it is where prompt tokens end
+        # and generated ones begin.
         prompt_length = int(inputs["input_ids"].shape[1])
 
         return Generation._from_batch(
@@ -1105,8 +1084,8 @@ class Model:
         Returns:
             A Panel component rendering an interactive chat with the model.
         """
-        # Imported lazily to break the circular import: ``chat_ui`` imports
-        # ``Model`` from this module for its type annotations.
+        # Imported lazily to break the circular import: `chat_ui` imports `Model`
+        # from this module for its type annotations.
         from .chat_ui import ModelChatViewer
 
         return ModelChatViewer(self)
@@ -1130,8 +1109,8 @@ class Model:
         Returns:
             The configuration object describing the language model.
         """
-        # ``get_text_config`` is the canonical way to obtain the text sub-config
-        # and correctly handles the various multimodal config layouts.
+        # `get_text_config` is the canonical way to obtain the text sub-config and
+        # correctly handles the various multimodal config layouts.
         with suppress(Exception):
             text_config = self.config.get_text_config()
             if text_config is not None:
@@ -1154,8 +1133,8 @@ class Model:
                 language component.
         """
         # The language model is reached via dynamic submodule attribute lookup,
-        # which types as a plain ``Module``; cast to its real ``PreTrainedModel``
-        # type so callers get an accurate interface.
+        # which types as a plain `Module`, so it is cast to its real
+        # `PreTrainedModel` type to give callers an accurate interface.
 
         # Most multimodal models.
         with suppress(Exception):
@@ -1176,8 +1155,8 @@ class Model:
             The [`ModuleList`][torch.nn.ModuleList] containing the model's decoder
                 layers.
         """
-        # ``layers`` is reached via dynamic submodule attribute lookup, which
-        # types as ``Tensor | Module``; cast to its real ``ModuleList`` type.
+        # `layers` is reached via dynamic submodule attribute lookup, which types
+        # as `Tensor | Module`, so it is cast to its real `ModuleList` type.
         return cast(ModuleList, self.language_model.layers)
 
     @property
@@ -1484,8 +1463,8 @@ class Model:
             A dictionary of the tokenizer's construction keyword arguments.
         """
         init_kwargs = getattr(self.tokenizer, "init_kwargs", None) or {}
-        # ``convert_added_tokens`` recursively turns ``AddedToken`` instances
-        # into JSON-serializable dictionaries (as used when saving a tokenizer),
+        # `convert_added_tokens` recursively turns `AddedToken` instances into
+        # JSON-serializable dictionaries (as used when saving a tokenizer),
         # leaving all other values untouched.
         return type(self.tokenizer).convert_added_tokens(
             copy.deepcopy(init_kwargs), save=True
@@ -1526,18 +1505,17 @@ class Model:
             The MIME bundle produced by the associated
                 [`ModelViewer`][lophius.models_ui.ModelViewer].
         """
-        # Imported lazily to break the circular import: ``models_ui`` imports
-        # ``Model`` from this module for its type annotations.
+        # Imported lazily to break the circular import: `models_ui` imports
+        # `Model` from this module for its type annotations.
         from .models_ui import ModelViewer
 
         return ModelViewer(self)._repr_mimebundle_(include, exclude)
 
 
-# A single entry in the list accepted by ``Models.__init__``. Each model may be
-# given as an already-constructed ``Model``, a bare
-# ``pretrained_model_name_or_path`` (a string or path), or a dictionary carrying
-# that path alongside optional per-model ``model_kwargs`` and
-# ``tokenizer_kwargs``.
+# A single entry in the list accepted by `Models`. Each model may be given as an
+# already-constructed `Model`, a bare `pretrained_model_name_or_path` (a string
+# or path), or a dictionary carrying that path alongside optional per-model
+# `model_kwargs` and `tokenizer_kwargs`.
 ModelSpec = (
     Model | str | os.PathLike[str] | dict[str, str | os.PathLike[str] | dict[str, Any]]
 )
@@ -1598,12 +1576,11 @@ class Models:
             ValueError: If `models` is empty, or if a dictionary entry lacks a
                 `pretrained_model_name_or_path` key.
         """
-        # A ``Models`` collection is meaningless without any models to act on.
+        # A `Models` collection is meaningless without any models to act on.
         if not models:
             raise ValueError("'models' must contain at least one model.")
 
-        # Shared defaults applied to every non-``Model`` entry. Copied so the
-        # caller's dictionaries are not retained or mutated.
+        # Copied so the caller's dictionaries are not retained or mutated.
         shared_model_kwargs = dict(model_kwargs) if model_kwargs else {}
         shared_tokenizer_kwargs = dict(tokenizer_kwargs) if tokenizer_kwargs else {}
 
@@ -1616,8 +1593,8 @@ class Models:
                 continue
 
             if isinstance(spec, (str, os.PathLike)):
-                # ``isinstance`` leaves a ``dict & PathLike`` intersection in
-                # the union, so cast back to the validated type.
+                # `isinstance` leaves a `dict & PathLike` intersection in the
+                # union, so cast back to the validated type.
                 path: str | os.PathLike[str] = cast(str | os.PathLike[str], spec)
                 entry_model_kwargs: dict[str, Any] = {}
                 entry_tokenizer_kwargs: dict[str, Any] = {}
@@ -1627,8 +1604,8 @@ class Models:
                         "A dictionary model specification must contain a "
                         "'pretrained_model_name_or_path' key."
                     )
-                # Validate the value shapes, which also narrows the union
-                # ``str | dict[str, Any]`` dict-value type to the concrete types
+                # Validating the value shapes also narrows the union
+                # `str | dict[str, Any]` dict-value type to the concrete types
                 # each key requires.
                 raw_path = spec["pretrained_model_name_or_path"]
                 if not isinstance(raw_path, (str, os.PathLike)):
@@ -1636,8 +1613,8 @@ class Models:
                         "'pretrained_model_name_or_path' must be a string or "
                         f"path, not {type(raw_path).__name__}."
                     )
-                # ``isinstance`` leaves a ``dict & PathLike`` intersection in
-                # the union, so cast back to the validated type.
+                # `isinstance` leaves a `dict & PathLike` intersection in the
+                # union, so cast back to the validated type.
                 path = cast(str | os.PathLike[str], raw_path)
                 raw_model_kwargs = spec.get("model_kwargs") or {}
                 raw_tokenizer_kwargs = spec.get("tokenizer_kwargs") or {}
@@ -1647,9 +1624,9 @@ class Models:
                     raise TypeError(
                         "'model_kwargs' and 'tokenizer_kwargs' must be dictionaries."
                     )
-                # ``isinstance`` narrows to ``dict[Unknown, Unknown]`` rather
-                # than the ``dict[str, Any]`` union member, so cast back to the
-                # validated type for the merge below.
+                # `isinstance` narrows to `dict[Unknown, Unknown]` rather than the
+                # `dict[str, Any]` union member, so cast back to the validated
+                # type for the merge below.
                 entry_model_kwargs = cast(dict[str, Any], raw_model_kwargs)
                 entry_tokenizer_kwargs = cast(dict[str, Any], raw_tokenizer_kwargs)
             else:
@@ -1717,15 +1694,14 @@ class Models:
         """
         if isinstance(index, slice):
             selected = self.models[index]
-            # A ``Models`` collection must be non-empty, so reject a slice that
-            # selects nothing rather than letting the constructor raise a less
-            # specific error.
+            # A `Models` collection must be non-empty, so rejecting this here
+            # avoids the constructor raising a less specific error.
             if not selected:
                 raise ValueError("Slice selects no models.")
-            # The already-loaded ``Model`` instances are passed straight through,
-            # so the slice reuses them rather than reloading from source. A
-            # ``list[Model]`` is not assignable to the invariant
-            # ``list[ModelSpec]`` parameter, so cast to the (wider) spec list.
+            # Passing the already-loaded `Model` instances straight through means
+            # the slice reuses them rather than reloading from source. A
+            # `list[Model]` is not assignable to the invariant `list[ModelSpec]`
+            # parameter, so cast to the (wider) spec list.
             return Models(cast(list[ModelSpec], selected))
 
         if isinstance(index, str):
@@ -1733,12 +1709,10 @@ class Models:
             matches = [model for model in self.models if model.source == index]
             if not matches:
                 raise KeyError(index)
-            # A lone match is returned as a bare ``Model``; several matches are
-            # wrapped in a new ``Models`` collection (reusing the instances).
             if len(matches) == 1:
                 return matches[0]
-            # As with the slice case, cast the ``list[Model]`` to the invariant
-            # ``list[ModelSpec]`` parameter type.
+            # As with the slice case, cast the `list[Model]` to the invariant
+            # `list[ModelSpec]` parameter type.
             return Models(cast(list[ModelSpec], matches))
 
         return self.models[index]
@@ -1821,8 +1795,8 @@ class Models:
                 [`Output`][lophius.outputs.Output] per wrapped model, in `models`
                 order.
         """
-        # Imported lazily to break the circular import: ``outputs`` imports
-        # ``Model`` from this module for its stored reference and annotations.
+        # Imported lazily to break the circular import: `outputs` imports `Model`
+        # from this module for its stored reference and annotations.
         from .outputs import Outputs
 
         outputs = [
@@ -1852,8 +1826,8 @@ class Models:
         Returns:
             A Panel component rendering an interactive multi-model chat.
         """
-        # Imported lazily to break the circular import: ``chat_ui`` imports
-        # ``Models`` from this module for its type annotations.
+        # Imported lazily to break the circular import: `chat_ui` imports `Models`
+        # from this module for its type annotations.
         from .chat_ui import ModelsChatViewer
 
         return ModelsChatViewer(self)
@@ -1873,8 +1847,8 @@ class Models:
             The MIME bundle produced by the associated
                 [`ModelsViewer`][lophius.models_ui.ModelsViewer].
         """
-        # Imported lazily to break the circular import: ``models_ui`` imports
-        # ``Models`` from this module for its type annotations.
+        # Imported lazily to break the circular import: `models_ui` imports
+        # `Models` from this module for its type annotations.
         from .models_ui import ModelsViewer
 
         return ModelsViewer(self)._repr_mimebundle_(include, exclude)
