@@ -19,7 +19,7 @@ from typing import TYPE_CHECKING, Any
 import param
 import torch
 from panel.custom import Child, Children, JSComponent
-from transformers.tokenization_utils_base import PreTrainedTokenizerBase
+from transformers import PreTrainedTokenizerBase
 
 if TYPE_CHECKING:
     # Imported for annotations only; the UI modules that call these helpers

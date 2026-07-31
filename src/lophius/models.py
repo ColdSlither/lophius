@@ -26,26 +26,17 @@ import torch
 from panel.viewable import Viewer
 from torch.nn import Module, ModuleList
 from tqdm.auto import tqdm
-
-# These symbols are imported from their defining submodules rather than from the
-# top-level `transformers` package. At runtime `transformers` replaces itself
-# with a `_LazyModule` whose `__getattr__` is typed as `Any`; importing through
-# it would taint every annotation with `Unknown` (e.g. resolving
-# `PreTrainedModel` as `PreTrainedModel | Unknown`). Importing from the
-# submodules directly bypasses that fallback and yields precise types.
-from transformers.configuration_utils import PretrainedConfig
-from transformers.generation.streamers import TextIteratorStreamer
-from transformers.modeling_utils import PreTrainedModel
-from transformers.models.auto.modeling_auto import (
+from transformers import (
     AutoModelForCausalLM,
     AutoModelForImageTextToText,
-)
-from transformers.models.auto.tokenization_auto import AutoTokenizer
-from transformers.tokenization_utils_base import (
+    AutoTokenizer,
     BatchEncoding,
+    PretrainedConfig,
+    PreTrainedModel,
     PreTrainedTokenizerBase,
+    TextIteratorStreamer,
+    set_seed,
 )
-from transformers.trainer_utils import set_seed
 
 from .prompts import Prompts
 from .shared import _SEED, _free_memory, _is_oom_error

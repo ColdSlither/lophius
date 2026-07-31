@@ -31,13 +31,7 @@ import torch
 import transformers
 from panel.viewable import Viewer
 from torch.nn import Module
-
-# These symbols are imported from their defining submodules rather than from the
-# top-level `transformers` package. At runtime `transformers` replaces itself
-# with a `_LazyModule` whose `__getattr__` is typed as `Any`; importing through
-# it would taint every annotation with `Unknown`. Importing from the submodule
-# directly bypasses that fallback and yields precise types.
-from transformers.configuration_utils import PretrainedConfig
+from transformers import PretrainedConfig
 
 from .models import _ATTENTION_NAME_HINTS, _NORM_NAME_HINTS, Model, Models
 from .shared import (

@@ -18,9 +18,10 @@ from collections.abc import Iterable, Iterator
 from typing import TYPE_CHECKING, Any, cast, overload
 
 import torch
-from transformers.generation.logits_process import LogitsProcessor
+from transformers import LogitsProcessor, PreTrainedTokenizerBase
+
+# Not re-exported from the top-level `transformers` package.
 from transformers.generation.utils import GenerateDecoderOnlyOutput
-from transformers.tokenization_utils_base import PreTrainedTokenizerBase
 
 from .models import Model
 
