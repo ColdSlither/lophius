@@ -19,7 +19,8 @@ import asyncio
 import html
 import textwrap
 from collections import Counter
-from typing import Any, Callable, cast
+from collections.abc import Callable
+from typing import Any, cast
 
 import markdown
 import pandas as pd
@@ -327,58 +328,58 @@ function(e, cell) {
 # Styles the attention matrix: a small monospace font, with character-level
 # wrapping of the (possibly long) token labels, so the fixed-width cells stay a
 # compact, readable grid.
-_ATTENTION_MATRIX_STYLESHEET = """
-.tabulator-cell, .tabulator-col-title {
+_ATTENTION_MATRIX_STYLESHEET = f"""
+.tabulator-cell, .tabulator-col-title {{
     font-family: monospace;
     font-size: 0.7rem;
     word-break: break-all;
-}
+}}
 
-.tabulator-col-title {
+.tabulator-col-title {{
     white-space: normal !important;
     text-overflow: clip !important;
-}
+}}
 
-.tabulator-col-title {
-    color: %(key)s;
+.tabulator-col-title {{
+    color: {_ATTENTION_KEY_COLOR};
     font-weight: bold;
-}
+}}
 
-.tabulator-cell[tabulator-field="index"] {
-    color: %(query)s;
+.tabulator-cell[tabulator-field="index"] {{
+    color: {_ATTENTION_QUERY_COLOR};
     font-weight: bold;
-}
+}}
 
 .tabulator-col,
-.tabulator-cell[tabulator-field="index"] {
+.tabulator-cell[tabulator-field="index"] {{
     background-color: var(--panel-background-color) !important;
-}
+}}
 
-.tabulator .tabulator-header {
+.tabulator .tabulator-header {{
     border-bottom: 1px solid var(--panel-border-color) !important;
-}
+}}
 
 .tabulator-cell[tabulator-field="index"],
-.tabulator-col.tabulator-frozen {
+.tabulator-col.tabulator-frozen {{
     border-right: 1px solid var(--panel-border-color) !important;
-}
+}}
 
-.tabulator-row {
+.tabulator-row {{
     border-bottom: none !important;
-}
+}}
 
 /* Disable Tabulator's built-in hover feedback (a row background tint),
    so the only hover feedback shown is the custom cell/header box-shadow
    highlight applied by `_attention_cell_mouse_enter`. */
-@media (hover: hover) and (pointer: fine) {
+@media (hover: hover) and (pointer: fine) {{
     .pnx-tabulator.tabulator
         .tabulator-tableholder
         .tabulator-table
-        .tabulator-row.tabulator-selectable:hover {
+        .tabulator-row.tabulator-selectable:hover {{
         background-color: inherit !important;
-    }
-}
-""" % {"key": _ATTENTION_KEY_COLOR, "query": _ATTENTION_QUERY_COLOR}
+    }}
+}}
+"""
 
 
 class _TokenStrip(ReactiveHTML):
@@ -413,7 +414,7 @@ class _TokenStrip(ReactiveHTML):
         "onclick=\"${script('click')}\">{{ html }}</div>"
     )
 
-    _scripts = {
+    _scripts = {  # noqa: RUF012
         # A click anywhere in a span selects it, so this walks up from the event
         # target to the nearest element carrying a `data-index`.
         "click": """

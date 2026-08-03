@@ -17,10 +17,10 @@ import copy
 import math
 import os
 from collections import Counter
-from collections.abc import Callable, Iterator
+from collections.abc import Callable, Iterable, Iterator
 from contextlib import contextmanager, suppress
 from threading import Thread
-from typing import TYPE_CHECKING, Any, Iterable, cast, overload
+from typing import TYPE_CHECKING, Any, cast, overload
 
 import torch
 from panel.viewable import Viewer
@@ -74,7 +74,7 @@ def _has_vision_config(config: PretrainedConfig | dict[str, Any]) -> bool:
 
 def _model_class(
     pretrained_model_name_or_path: str | os.PathLike[str],
-) -> type[AutoModelForImageTextToText] | type[AutoModelForCausalLM]:
+) -> type[AutoModelForImageTextToText | AutoModelForCausalLM]:
     """Determine the appropriate `AutoModel` class for a pretrained model.
 
     Args:

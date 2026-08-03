@@ -20,8 +20,9 @@ import json
 import re
 import uuid
 from collections import Counter
+from collections.abc import Callable, Iterable
 from contextlib import suppress
-from typing import Any, Callable, Iterable
+from typing import Any
 
 import pandas as pd
 import panel as pn

@@ -871,7 +871,7 @@ class ModelsChatViewer(_BaseChatViewer):
                 (unused; the log is read directly).
         """
         objects = self._chat_interface.objects
-        present = set(id(message) for message in objects)
+        present = {id(message) for message in objects}
 
         # Rounds whose messages are no longer in the log (e.g. undone or cleared)
         # are dropped, so `_rounds` doesn't grow without bound.
