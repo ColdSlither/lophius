@@ -27,19 +27,29 @@ from panel.viewable import Viewer
 from torch.nn import Module, ModuleList
 from tqdm.auto import tqdm
 from transformers import (
-    AutoModelForCausalLM,
-    AutoModelForImageTextToText,
-    AutoTokenizer,
     BatchEncoding,
     PretrainedConfig,
-    PreTrainedModel,
     PreTrainedTokenizerBase,
     TextIteratorStreamer,
     set_seed,
 )
 
+# The names below are imported from the modules that declare them rather than
+# from the `transformers` package root. The root re-exports them through a lazy
+# module whose `__getattr__` the type checker cannot follow, so it widens each one
+# to `<the real type> | Unknown`, which silently defeats checking wherever they
+# are used. Importing from the declaring module yields the precise type.
+from transformers.modeling_utils import PreTrainedModel
+from transformers.models.auto.modeling_auto import (
+    MODEL_FOR_CAUSAL_LM_MAPPING_NAMES,
+    MODEL_FOR_MULTIMODAL_LM_MAPPING_NAMES,
+    AutoModelForCausalLM,
+    AutoModelForMultimodalLM,
+)
+from transformers.models.auto.tokenization_auto import AutoTokenizer
+
 from .prompts import Prompts
-from .shared import _SEED, _free_memory, _is_oom_error
+from .shared import _SEED, _free_memory, _has_role, _is_oom_error
 
 if TYPE_CHECKING:
     # Imported for annotations only. At runtime `generate` imports these lazily
@@ -47,34 +57,284 @@ if TYPE_CHECKING:
     # import here would create a circular import.
     from .outputs import Generation, Output, Outputs
 
-# Substrings used to heuristically classify modules by their role. These two are
-# used by `Model` itself (to enumerate attention and normalization classes); the
-# remaining role hints and the classification table they feed live in
-# `models_ui` alongside the UI that consumes them.
+# Class-name endings used to heuristically classify modules by their role.
+# These two are used by `Model` itself (to enumerate attention and
+# normalization classes); the remaining role hints and the classification table
+# they feed live in `models_ui` alongside the UI that consumes them.
 _ATTENTION_NAME_HINTS: tuple[str, ...] = ("attention", "attn")
-_NORM_NAME_HINTS: tuple[str, ...] = ("norm", "layernorm", "rmsnorm")
+_NORM_NAME_HINTS: tuple[str, ...] = ("norm", "normgated")
+
+# The attribute names under which a decoder's stack of layers can be found, in
+# priority order. `layers` is what essentially every architecture added since
+# 2023 uses (Llama, Mistral, Qwen, Gemma, Phi, OLMo, ...), while the remaining
+# names cover the older and the non-transformer lineages: `h` for the GPT-2
+# family (GPT-2, GPT-J, GPT-Neo, GPT-BigCode, CodeGen, Bloom, Falcon, CTRL),
+# `blocks` for the state-space and recurrent models (Mamba's `MambaBlock` list is
+# actually named `layers`, but MPT, RWKV, xLSTM, and DBRX use `blocks`), and
+# `block` for the T5 lineage.
+_LAYER_LIST_NAMES: tuple[str, ...] = ("layers", "h", "blocks", "block")
 
 
-def _has_vision_config(config: PretrainedConfig | dict[str, Any]) -> bool:
-    """Determine whether a configuration declares a vision sub-configuration.
+def _layer_list(module: Module) -> ModuleList | None:
+    """Return a module's list of layers, whatever it happens to be called.
 
-    Accepts both a raw configuration dictionary and a live
-    [`PretrainedConfig`][transformers.PretrainedConfig] object.
+    Args:
+        module: The module to inspect. Only the module's own attributes are
+            considered, not those of its submodules.
+
+    Returns:
+        The [`ModuleList`][torch.nn.ModuleList] of layers held directly by
+            `module`, or `None` if it holds none.
+    """
+    for name in _LAYER_LIST_NAMES:
+        candidate = getattr(module, name, None)
+        if isinstance(candidate, ModuleList) and len(candidate) > 0:
+            return candidate
+    return None
+
+
+# Submodule-path fragments that mark a component which is *not* the text decoder.
+_NON_DECODER_PATH_HINTS: tuple[str, ...] = (
+    "vision",
+    "visual",
+    "image",
+    "video",
+    "audio",
+    "speech",
+    "acoustic",
+    "tower",
+    "encoder",
+    "projector",
+    "perceiver",
+    "resampler",
+    "vqmodel",
+    "vq_model",
+    "quantizer",
+    "talker",
+    "token2wav",
+    "codec",
+    "vocoder",
+    "mtp",
+)
+
+# Submodule-path fragments that mark the text decoder.
+_DECODER_PATH_HINTS: tuple[str, ...] = (
+    "language_model",
+    "text_model",
+    "text_decoder",
+    "decoder",
+    "thinker",
+)
+
+
+def _find_layer_list_owner(root: Module) -> Module | None:
+    """Search a module tree for the submodule owning the text decoder's layers.
+
+    Args:
+        root: The module to search, inclusive.
+
+    Returns:
+        The submodule holding the decoder's layer list, or `None` if none was
+            found.
+    """
+    # Candidates on a path naming a non-text component are rejected outright; of
+    # the rest, one whose path names the language side wins, and otherwise the
+    # shallowest does, since the decoder sits above its own internals.
+    best: Module | None = None
+    best_rank: tuple[int, int] | None = None
+
+    for name, module in root.named_modules():
+        if _layer_list(module) is None:
+            continue
+
+        lowered = name.lower()
+        if any(hint in lowered for hint in _NON_DECODER_PATH_HINTS):
+            continue
+
+        # Ranked ascending, so a path naming the language side (rank 0) beats an
+        # unmarked one (rank 1), and among equals the shallowest path (fewest
+        # dot-separated components) wins.
+        named = any(hint in lowered for hint in _DECODER_PATH_HINTS)
+        rank = (0 if named else 1, lowered.count("."))
+        if best_rank is None or rank < best_rank:
+            best, best_rank = module, rank
+
+    return best
+
+
+def _decoder_of(module: Module) -> Module | None:
+    """Return the decoder sub-module of a module, if it has a distinct one.
+
+    Args:
+        module: The module to descend into.
+
+    Returns:
+        The module's decoder, or `None` if it has none distinct from itself.
+    """
+    # `get_decoder` exists on every `PreTrainedModel` and is overridden by the
+    # architectures whose layout its heuristic gets wrong, so it is the most
+    # reliable single step. It returns `self` when it finds nothing further to
+    # descend into. Reached via `getattr` because `module` is typed as a plain
+    # `Module`, and guarded because it is documented to raise for "exotic models
+    # that need a bespoke rule".
+    get_decoder = cast(
+        Callable[[], Module] | None, getattr(module, "get_decoder", None)
+    )
+    if get_decoder is not None:
+        with suppress(Exception):
+            decoder = get_decoder()
+            if decoder is not None and decoder is not module:
+                return decoder
+
+    # `base_model` resolves `base_model_prefix`, which is how the older
+    # architectures name their body: `transformer` (GPT-2, GPT-J, Falcon, MPT),
+    # `gpt_neox`, `backbone` (Mamba, xLSTM), `rwkv`, and so on. None of those
+    # names is in `get_decoder`'s candidate list.
+    with suppress(Exception):
+        base = cast(Module | None, getattr(module, "base_model", None))
+        if base is not None and base is not module:
+            return base
+
+    return None
+
+
+# Sub-configuration keys that declare a vision (image or video) component.
+_VISION_CONFIG_KEYS: tuple[str, ...] = (
+    "vision_config",
+    "high_res_vision_config",
+    "vision_encoder_config",
+    "video_config",
+    "audio_video_config",
+)
+
+# Sub-configuration keys that declare an audio component.
+_AUDIO_CONFIG_KEYS: tuple[str, ...] = (
+    "audio_config",
+    "audio_encoder_config",
+    "audio_video_config",
+)
+
+# Every non-text modality key, deduplicated while preserving order.
+_MODALITY_CONFIG_KEYS: tuple[str, ...] = tuple(
+    dict.fromkeys((*_VISION_CONFIG_KEYS, *_AUDIO_CONFIG_KEYS))
+)
+
+
+def _config_get(config: PretrainedConfig | dict[str, Any], key: str) -> Any:
+    """Read a key from a configuration, whether object or dictionary.
+
+    Args:
+        config: A configuration dictionary or object.
+        key: The key to read.
+
+    Returns:
+        The key's value, or `None` if the configuration does not carry it.
+    """
+    if isinstance(config, dict):
+        return config.get(key)
+    return getattr(config, key, None)
+
+
+def _sub_configs(
+    config: PretrainedConfig | dict[str, Any],
+) -> list[PretrainedConfig | dict[str, Any]]:
+    """Return the nested sub-configurations of a configuration.
 
     Args:
         config: A configuration dictionary or object.
 
     Returns:
-        `True` if the configuration contains a `vision_config`.
+        The values of `config` that are themselves configurations.
     """
     if isinstance(config, dict):
-        return "vision_config" in config
-    return hasattr(config, "vision_config")
+        values: Iterable[Any] = config.values()
+    else:
+        # `sub_configs` is the class-level declaration of which keys hold nested
+        # configurations, so it identifies them without touching the rest of the
+        # (potentially large) config.
+        keys = getattr(type(config), "sub_configs", None) or {}
+        values = (getattr(config, key, None) for key in keys)
+
+    return [value for value in values if isinstance(value, (dict, PretrainedConfig))]
+
+
+def _has_modality_config(
+    config: PretrainedConfig | dict[str, Any],
+    keys: tuple[str, ...],
+    _seen: set[int] | None = None,
+) -> bool:
+    """Determine whether a configuration declares one of the given sub-configs.
+
+    Nested sub-configurations are searched to any depth, so a modality declared
+    below the top level counts as well as one declared at it.
+
+    Args:
+        config: A configuration dictionary or object.
+        keys: The sub-configuration keys to look for.
+        _seen: The identities of the configurations already visited, used
+            internally to keep the recursion finite.
+
+    Returns:
+        `True` if any of `keys` is present at or below the configuration's top
+            level.
+    """
+    # A key whose value is `None` is a declared-but-unused sub-config (composite
+    # configs annotate every modality they *can* carry), so it does not count.
+    if any(_config_get(config, key) is not None for key in keys):
+        return True
+
+    seen = _seen if _seen is not None else set()
+    seen.add(id(config))
+
+    return any(
+        id(sub_config) not in seen and _has_modality_config(sub_config, keys, seen)
+        for sub_config in _sub_configs(config)
+    )
+
+
+# The `AutoModel` classes share only the `from_pretrained` factory interface and
+# are not related by inheritance, so this alias names the two the loader can
+# choose between. `AutoModelForImageTextToText` is deliberately not among them:
+# the multimodal mapping table embeds the image-text-to-text one verbatim, so it
+# resolves every vision-language checkpoint to the very same class.
+_AutoModelClass = type[AutoModelForMultimodalLM | AutoModelForCausalLM]
+
+
+def _mapped_model_class(
+    model_type: str | None, is_multimodal: bool
+) -> _AutoModelClass | None:
+    """Look up the `AutoModel` class for a declared `model_type`.
+
+    Args:
+        model_type: The `model_type` declared by the configuration, or `None` if
+            it declares none.
+        is_multimodal: Whether the configuration declares a non-text modality.
+
+    Returns:
+        The matching `AutoModel` class, or `None` if `model_type` is absent or
+            appears in none of the mapping tables (e.g. a remote-code
+            architecture).
+    """
+    if not model_type:
+        return None
+
+    # Neither table subsumes the other: the multimodal one holds no text-only
+    # architecture, and the causal-LM one holds none of the audio ones.
+    if not is_multimodal and model_type in MODEL_FOR_CAUSAL_LM_MAPPING_NAMES:
+        return AutoModelForCausalLM
+
+    if model_type in MODEL_FOR_MULTIMODAL_LM_MAPPING_NAMES:
+        return AutoModelForMultimodalLM
+
+    if model_type in MODEL_FOR_CAUSAL_LM_MAPPING_NAMES:
+        return AutoModelForCausalLM
+
+    return None
 
 
 def _model_class(
     pretrained_model_name_or_path: str | os.PathLike[str],
-) -> type[AutoModelForImageTextToText | AutoModelForCausalLM]:
+) -> _AutoModelClass:
     """Determine the appropriate `AutoModel` class for a pretrained model.
 
     Args:
@@ -82,18 +342,27 @@ def _model_class(
             or a path to a local directory containing the model configuration.
 
     Returns:
-        [`AutoModelForImageTextToText`][transformers.AutoModelForImageTextToText]
-            if the configuration contains a vision sub-configuration, otherwise
-            [`AutoModelForCausalLM`][transformers.AutoModelForCausalLM].
+        The `AutoModel` class to load the model with:
+            [`AutoModelForCausalLM`][transformers.AutoModelForCausalLM] for
+            text-only architectures, and
+            [`AutoModelForMultimodalLM`][transformers.AutoModelForMultimodalLM]
+            for those carrying a non-text modality.
     """
-    # Only the config dictionary itself is relevant for detecting a vision
-    # component, not the unused kwargs `get_config_dict` also returns.
+    # The mapping tables are authoritative: an architecture is loadable through an
+    # `AutoModel` class exactly when it appears in that class's table.
     config_dict, _ = PretrainedConfig.get_config_dict(pretrained_model_name_or_path)
 
-    if _has_vision_config(config_dict):
-        return AutoModelForImageTextToText
-    else:
-        return AutoModelForCausalLM
+    is_multimodal = _has_modality_config(config_dict, _MODALITY_CONFIG_KEYS)
+
+    mapped = _mapped_model_class(config_dict.get("model_type"), is_multimodal)
+    if mapped is not None:
+        return mapped
+
+    # An architecture in no table (typically remote code) is classified purely by
+    # the modalities its configuration declares.
+    if is_multimodal:
+        return AutoModelForMultimodalLM
+    return AutoModelForCausalLM
 
 
 # The label used for the implicit, sole prompt group when the caller passes the
@@ -226,9 +495,8 @@ class Model:
                 tokenizer's `from_pretrained`.
 
         Raises:
-            ValueError: If no tokenizer could be loaded for the model, or the
-                tokenizer has neither a pad token nor an EOS token to use in its
-                place.
+            ValueError: If no tokenizer could be loaded for the model, or no
+                token usable for padding could be found.
         """
         self.source = os.fspath(pretrained_model_name_or_path)
 
@@ -274,27 +542,110 @@ class Model:
     def _configure_tokenizer(self) -> None:
         """Configure the tokenizer for decoder-only generation.
 
-        Ensures a pad token exists (falling back to the EOS token) and enables
-        left-padding.
+        Ensures a pad token exists and enables left-padding.
 
         Raises:
-            ValueError: If the tokenizer has neither a pad token nor an EOS token
-                to use in its place.
+            ValueError: If no token could be found to pad with.
         """
-        # With no EOS token to fall back on there is no usable pad token, so this
-        # fails loudly rather than leaving padding silently broken.
         if self.tokenizer.pad_token is None:
-            if self.tokenizer.eos_token is None:
-                raise ValueError(
-                    f"The tokenizer for '{self.source}' has neither a pad token "
-                    "nor an EOS token to fall back on."
-                )
-            self.tokenizer.pad_token = self.tokenizer.eos_token
+            # Assigning an *id* to `pad_token_id` is equivalent to assigning the
+            # corresponding text to `pad_token`: the tokenizer's `__setattr__`
+            # decodes the id for the `_id`-suffixed form.
+            self.tokenizer.pad_token_id = self._padding_token_id()
 
         # Right-padding causes problems with batched inference because pad tokens
         # follow the prompt for shorter prompts, which doesn't match the text
         # structure the model was trained on.
         self.tokenizer.padding_side = "left"
+
+    def _padding_token_id(self) -> int:
+        """Return a token id to pad with, when the tokenizer defines no pad token.
+
+        Returns:
+            The id of the token to use for padding.
+
+        Raises:
+            ValueError: If neither the tokenizer nor the configurations declare a
+                token usable for padding.
+        """
+        # Padding is masked out of attention and trimmed from the output, so the
+        # id only has to be a real, reserved one; it never reaches the model's
+        # result. EOS is the conventional choice, and the alternatives below are
+        # equally inert. `unk` is deliberately last: some tokenizers map it to a
+        # meaningful token rather than a reserved one.
+        #
+        # Each candidate is sought on the tokenizer *and* in the configurations,
+        # because special-token ids are frequently declared only in the latter --
+        # they describe how the model was trained rather than what is in the
+        # vocabulary. Inkling, for instance, leaves its tokenizer's pad, EOS, and
+        # BOS unset while `config.json` declares `eos_token_id`.
+        for name in ("eos_token_id", "bos_token_id", "unk_token_id"):
+            declared = self._declared_token_ids(name)
+            if declared:
+                # The highest-precedence source's ids, and where it declares
+                # several, any one of them pads equally well.
+                return next(iter(declared[0]))
+
+        raise ValueError(
+            f"Neither the tokenizer nor the configuration of '{self.source}' "
+            "declares a token usable for padding (no EOS, BOS, or unknown "
+            "token), so batched generation is not possible. Set "
+            "'tokenizer.pad_token' explicitly, or pass 'batch_size=1' to "
+            "generate without padding."
+        )
+
+    def _declared_token_ids(self, name: str) -> list[set[int]]:
+        """Collect a special token's ids from every source that declares them.
+
+        Special token ids are frequently declared only in a model's
+        configuration rather than on its tokenizer, since they describe how the
+        model was trained rather than what is in the vocabulary. This gathers
+        them from every source, so a caller sees them wherever they are declared.
+
+        Args:
+            name: The id attribute to look for, e.g. `"eos_token_id"`.
+
+        Returns:
+            One set of ids per source that declares any, in source precedence
+                order. Empty if no source declares the token.
+        """
+        # In precedence order: the tokenizer, then the generation config
+        # `generate` builds its stopping criteria from, then the text and
+        # top-level model configs that config is in turn seeded from.
+        generation_config = getattr(self.model, "generation_config", None)
+        sources = (self.tokenizer, generation_config, self.text_config, self.config)
+
+        declared: list[set[int]] = []
+        for source in sources:
+            value = getattr(source, name, None)
+            if value is None:
+                continue
+            # A single id or several, depending on the model.
+            if isinstance(value, (list, tuple, set)):
+                ids = {int(token_id) for token_id in value}
+            else:
+                ids = {int(value)}
+            if ids:
+                declared.append(ids)
+        return declared
+
+    @property
+    def eos_token_ids(self) -> set[int]:
+        """The token ids at which the model stops generating.
+
+        A model may declare its stop tokens on the tokenizer, in its generation
+        config, or in its model config, and may declare several rather than one.
+        This collects them from every such source, so it reflects what `generate`
+        actually stops on.
+
+        Returns:
+            The end-of-sequence ids, or an empty set if the model declares none
+                (in which case generation only stops on length).
+        """
+        # The union rather than the first source's set: the sources can disagree,
+        # and trimming a completion at a token the model may have stopped on is
+        # right even if only one source names it.
+        return set().union(*self._declared_token_ids("eos_token_id"), set())
 
     def reload(self) -> None:
         """Rebuild the model from its source using the current configuration.
@@ -341,8 +692,8 @@ class Model:
         on initial load.
 
         Raises:
-            ValueError: If no tokenizer could be loaded, or the rebuilt tokenizer
-                has neither a pad token nor an EOS token to use in its place.
+            ValueError: If no tokenizer could be loaded, or no token usable for
+                padding could be found.
         """
         # Captured before the tokenizer is superseded, and passed as overrides so
         # the edits take effect; kwargs left unspecified keep their on-disk
@@ -1058,6 +1409,7 @@ class Model:
             attention_mask=inputs["attention_mask"],
             prompt_length=prompt_length,
             tokenizer=self.tokenizer,
+            eos_token_ids=self.eos_token_ids,
             attention_layer_indices=self.attention_layer_indices,
             logits_capturer=logits_capturer,
         )
@@ -1098,12 +1450,25 @@ class Model:
             The configuration object describing the language model.
         """
         # `get_text_config` is the canonical way to obtain the text sub-config and
-        # correctly handles the various multimodal config layouts.
+        # correctly handles the various multimodal config layouts. It looks for a
+        # sub-config under a fixed set of names and returns the config *itself*
+        # when it finds none, which is how it reports having resolved nothing.
         with suppress(Exception):
             text_config = self.config.get_text_config()
-            if text_config is not None:
+            if text_config is not None and text_config is not self.config:
                 return text_config
 
+        # A config that nests its text config deeper than `get_text_config` looks
+        # (e.g. the omni-style configs, which nest it under `thinker_config`) lands
+        # here. The resolved decoder's own config is by construction the one that
+        # module was built from, so it is the text config whatever the layout.
+        with suppress(Exception):
+            config = self.language_model.config
+            if config is not None:
+                return config
+
+        # Reached only for a text-only model, whose top-level config already is
+        # its text config.
         return self.config
 
     @property
@@ -1111,25 +1476,37 @@ class Model:
         """The language (text) model within the overall model.
 
         For multimodal models the decoder stack lives under a dedicated language
-        sub-model, separate from the vision tower. This property resolves to
-        that language model, falling back to the base model for text-only
-        models, so that text-centric statistics are computed over the correct
-        component.
+        sub-model, separate from the vision tower or audio encoder. This property
+        resolves to that language model, falling back to the base model for
+        text-only models, so that text-centric statistics are computed over the
+        correct component.
 
         Returns:
             The [`PreTrainedModel`][transformers.PreTrainedModel] representing the
                 language component.
         """
-        # The language model is reached via dynamic submodule attribute lookup,
-        # which types as a plain `Module`, so it is cast to its real
-        # `PreTrainedModel` type to give callers an accurate interface.
+        # Descending to a fixed point, rather than a fixed number of times, means
+        # an architecture that wraps its decoder more deeply than today's cannot be
+        # left half-resolved. Already-visited modules are tracked so that a pair of
+        # modules reporting each other cannot loop forever; the module tree is
+        # finite, so this always terminates.
+        module: Module = self.model
+        seen: set[int] = {id(module)}
+        while (decoder := _decoder_of(module)) is not None:
+            if id(decoder) in seen:
+                break
+            seen.add(id(decoder))
+            module = decoder
 
-        # Most multimodal models.
-        with suppress(Exception):
-            return cast(PreTrainedModel, self.model.model.language_model)
+        # `get_decoder` can stop short of the layer list, either because a
+        # wrapper's own lookup does not recurse or because a composite model (e.g.
+        # Qwen2.5-Omni's top-level `ForConditionalGeneration`) reports itself. A
+        # modality-aware search of the subtree finishes the descent without
+        # mistaking an encoder tower's layers for the decoder's.
+        if _layer_list(module) is None:
+            module = _find_layer_list_owner(module) or module
 
-        # Text-only models.
-        return cast(PreTrainedModel, self.model.model)
+        return cast(PreTrainedModel, module)
 
     @property
     def layers(self) -> ModuleList:
@@ -1142,10 +1519,29 @@ class Model:
         Returns:
             The [`ModuleList`][torch.nn.ModuleList] containing the model's decoder
                 layers.
+
+        Raises:
+            AttributeError: If no layer list could be located in the model.
         """
-        # `layers` is reached via dynamic submodule attribute lookup, which types
-        # as `Tensor | Module`, so it is cast to its real `ModuleList` type.
-        return cast(ModuleList, self.language_model.layers)
+        layers = _layer_list(self.language_model)
+        if layers is not None:
+            return layers
+
+        # A last resort for a layout in which the layer list sits beside, rather
+        # than inside, the resolved language model. Searching from the root cannot
+        # be the primary path: even with the modality filter, a model whose
+        # decoder is unrecognizable is better served by the resolved one.
+        owner = _find_layer_list_owner(self.model)
+        if owner is not None:
+            layers = _layer_list(owner)
+            if layers is not None:
+                return layers
+
+        raise AttributeError(
+            f"Could not locate the decoder layers of '{self.source}'. Looked for "
+            f"a ModuleList under {_LAYER_LIST_NAMES} in the language model and "
+            "across the whole model."
+        )
 
     @property
     def num_layers(self) -> int:
@@ -1206,9 +1602,8 @@ class Model:
         indices: list[int] = []
         for index, layer in enumerate(self.layers):
             if any(
-                hint in type(module).__name__.lower()
+                _has_role(type(module), _ATTENTION_NAME_HINTS)
                 for module in layer.modules()
-                for hint in _ATTENTION_NAME_HINTS
             ):
                 indices.append(index)
         return indices
@@ -1265,9 +1660,9 @@ class Model:
     def attention_classes(self) -> dict[type[Module], int]:
         """A count of the attention module classes used by the model.
 
-        Attention modules are identified heuristically by searching the decoder
-        layers' submodules for a class name containing an attention keyword. For
-        a homogeneous model this typically contains a single entry; hybrid or
+        Attention modules are identified heuristically, by the decoder layers'
+        submodules whose class name ends in an attention keyword. For a
+        homogeneous model this typically contains a single entry; hybrid or
         mixed-attention models (e.g. alternating full and sliding-window
         attention) yield one entry per distinct attention class.
 
@@ -1278,9 +1673,7 @@ class Model:
         counter: Counter[type[Module]] = Counter(
             module_class
             for module_class in self._module_classes_in_layers()
-            if any(
-                hint in module_class.__name__.lower() for hint in _ATTENTION_NAME_HINTS
-            )
+            if _has_role(module_class, _ATTENTION_NAME_HINTS)
         )
         return dict(counter.most_common())
 
@@ -1293,8 +1686,8 @@ class Model:
     def norm_classes(self) -> list[type[Module]]:
         """The distinct normalization layer classes used by the model.
 
-        Normalization modules are identified heuristically by searching every
-        submodule for a class name containing a normalization keyword.
+        Normalization modules are identified heuristically, by the submodules
+        whose class name ends in a normalization keyword.
 
         Returns:
             A list of unique normalization module classes, sorted by class name.
@@ -1302,8 +1695,7 @@ class Model:
         norms: dict[type[Module], None] = {}
         for module in self.model.modules():
             module_class = type(module)
-            lowered = module_class.__name__.lower()
-            if any(hint in lowered for hint in _NORM_NAME_HINTS):
+            if _has_role(module_class, _NORM_NAME_HINTS):
                 norms.setdefault(module_class, None)
         return sorted(norms, key=lambda cls: cls.__name__)
 
@@ -1374,8 +1766,12 @@ class Model:
         return getattr(self.text_config, "num_key_value_heads", None)
 
     @property
-    def intermediate_size(self) -> int | None:
-        """The dimensionality of the feed-forward (MLP) intermediate layer, if declared."""
+    def intermediate_size(self) -> int | list[int] | None:
+        """The dimensionality of the feed-forward (MLP) intermediate layer.
+
+        A model that sizes each layer independently (e.g. Gemma 3n) declares one
+        size per layer rather than a single one.
+        """
         return getattr(self.text_config, "intermediate_size", None)
 
     @property
@@ -1403,8 +1799,35 @@ class Model:
 
     @property
     def is_multimodal(self) -> bool:
-        """Whether the model declares a vision sub-configuration."""
-        return _has_vision_config(self.config)
+        """Whether the model handles any modality beyond text.
+
+        This covers audio as well as vision (image and video) components, so an
+        audio-language model counts as multimodal just as a vision one does. It is
+        equivalent to [`modalities`][lophius.models.Model.modalities] holding more
+        than just `"text"`.
+        """
+        return _has_modality_config(self.config, _MODALITY_CONFIG_KEYS)
+
+    @property
+    def modalities(self) -> list[str]:
+        """The modalities the model handles, in a stable order.
+
+        Every model Lophius loads is a language model, so `"text"` is always
+        present and comes first; any non-text modality the model declares follows
+        it. A text-only model therefore yields `["text"]`, and
+        [`is_multimodal`][lophius.models.Model.is_multimodal] is exactly the
+        question of whether there is more than that.
+
+        Returns:
+            A list beginning with `"text"`, followed by `"vision"` and/or
+                `"audio"` where declared.
+        """
+        modalities = ["text"]
+        if _has_modality_config(self.config, _VISION_CONFIG_KEYS):
+            modalities.append("vision")
+        if _has_modality_config(self.config, _AUDIO_CONFIG_KEYS):
+            modalities.append("audio")
+        return modalities
 
     @property
     def source_url(self) -> str | None:

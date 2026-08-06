@@ -257,6 +257,7 @@ class Generation:
         attention_mask: torch.Tensor,
         prompt_length: int,
         tokenizer: PreTrainedTokenizerBase,
+        eos_token_ids: set[int],
         attention_layer_indices: list[int],
         logits_capturer: _TopLogitsCapturer | None = None,
     ) -> list[Generation]:
@@ -276,6 +277,9 @@ class Generation:
                 `0` marking padding positions.
             prompt_length: The number of prompt columns (shared by the batch).
             tokenizer: The tokenizer, used to decode tokens and text.
+            eos_token_ids: The end-of-sequence ids generation actually stopped
+                on, which is what the completions are trimmed at. Empty if the
+                model defines none.
             attention_layer_indices: The decoder-layer index of each captured
                 attention layer, mapping the captured attentions back to their
                 true layer positions.
@@ -300,17 +304,6 @@ class Generation:
                 torch.stack(logits_capturer.top_probs),
                 torch.stack(logits_capturer.entropy),
             )
-        # A tokenizer may define one end-of-sequence id or several (some models
-        # have multiple stop tokens), so both are normalized to a set for uniform
-        # membership tests.
-        eos = tokenizer.eos_token_id
-        if eos is None:
-            eos_ids: set[int] = set()
-        elif isinstance(eos, (list, tuple)):
-            eos_ids = {int(token_id) for token_id in eos}
-        else:
-            eos_ids = {int(eos)}
-
         generations: list[Generation] = []
         for index, (group, prompt_text) in enumerate(batch):
             # Under left-padding the real tokens are the trailing columns and
@@ -330,7 +323,7 @@ class Generation:
             full_generated = result.sequences[index, prompt_length:].tolist()
             generated_ids = full_generated
             for position, token_id in enumerate(full_generated):
-                if token_id in eos_ids:
+                if token_id in eos_token_ids:
                     generated_ids = full_generated[: position + 1]
                     break
             num_generated = len(generated_ids)

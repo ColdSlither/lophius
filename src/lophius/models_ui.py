@@ -38,6 +38,7 @@ from .models import _ATTENTION_NAME_HINTS, _NORM_NAME_HINTS, Model, Models
 from .shared import (
     _MATERIAL_COLORS,
     _TOKEN_COLUMN_STYLESHEET,
+    _has_role,
     _in_colab,
     _link_switch_stack,
     _token_text,
@@ -49,17 +50,25 @@ from .shared import (
     StableStack as _StableStack,
 )
 
-# Substrings used to heuristically classify modules by their role in the UI.
-# `_ATTENTION_NAME_HINTS` and `_NORM_NAME_HINTS` are shared with (and imported
-# from) `models`, which uses them for its own introspection.
-_EMBEDDING_NAME_HINTS: tuple[str, ...] = ("embed", "embedding", "rotary")
+# Class-name endings used to heuristically classify modules by their role.
+_EMBEDDING_NAME_HINTS: tuple[str, ...] = (
+    "embed",
+    "embedding",
+    "embeddings",
+    "embedder",
+)
 _MLP_NAME_HINTS: tuple[str, ...] = (
     "mlp",
+    "moe",
+    "experts",
+    "router",
     "feedforward",
     "ffn",
     "gate",
-    "expert",
-    "moe",
+    "moeblock",
+    "mlpblock",
+    "feedforwardblock",
+    "ffnblock",
 )
 _LINEAR_NAME_HINTS: tuple[str, ...] = ("linear",)
 _ACTIVATION_NAME_HINTS: tuple[str, ...] = (
@@ -73,18 +82,37 @@ _ACTIVATION_NAME_HINTS: tuple[str, ...] = (
     "softmax",
     "mish",
 )
-_CONVOLUTION_NAME_HINTS: tuple[str, ...] = ("conv",)
+_CONVOLUTION_NAME_HINTS: tuple[str, ...] = ("conv", "conv1d", "conv2d", "conv3d")
 _MODULE_LIST_NAME_HINTS: tuple[str, ...] = ("modulelist", "sequential")
 _LAYER_NAME_HINTS: tuple[str, ...] = ("layer", "block")
-_VISION_NAME_HINTS: tuple[str, ...] = ("vision", "visual", "image")
+_VISION_NAME_HINTS: tuple[str, ...] = (
+    "vision",
+    "visual",
+    "visionmodel",
+    "visiontower",
+    "visionencoder",
+    "visiontransformer",
+    "imagemodel",
+)
 _AUDIO_NAME_HINTS: tuple[str, ...] = (
     "audio",
     "speech",
-    "sound",
-    "acoustic",
-    "spectrogram",
+    "audiomodel",
+    "audiotower",
+    "audioencoder",
+    "speechmodel",
+    "speechencoder",
 )
-_LANGUAGE_NAME_HINTS: tuple[str, ...] = ("language", "text", "causallm")
+_LANGUAGE_NAME_HINTS: tuple[str, ...] = (
+    "languagemodel",
+    "textmodel",
+    "causallm",
+    "lmheadmodel",
+    "conditionalgeneration",
+)
+# Matched after the modality categories, so a modality-specific container keeps
+# its own color and only a plain model falls through to this.
+_MODEL_NAME_HINTS: tuple[str, ...] = ("model", "encoder", "decoder")
 
 # Attention variants that don't follow the plain "attention"/"attn" naming
 # convention (e.g. `Qwen3_5GatedDeltaNet`, a gated linear-attention layer), but
@@ -94,41 +122,45 @@ _LANGUAGE_NAME_HINTS: tuple[str, ...] = ("language", "text", "causallm")
 # and `Model.attention_layer_indices`, which force eager attention and slice out
 # real attention weights), where these variants deliberately do *not* count as
 # attention, since they produce no such weights to capture.
-_LINEAR_ATTENTION_NAME_HINTS: tuple[str, ...] = ("deltanet", "delta_net")
+_LINEAR_ATTENTION_NAME_HINTS: tuple[str, ...] = ("deltanet",)
 _UI_ATTENTION_NAME_HINTS: tuple[str, ...] = (
     *_ATTENTION_NAME_HINTS,
     *_LINEAR_ATTENTION_NAME_HINTS,
 )
 
 # Ordered table classifying a module by its role. Each entry pairs a category
-# identifier with the name hints that select it, the Material Icons name shown
+# identifier with the name endings that select it, the Material Icons name shown
 # on its tree node, and the `_MATERIAL_COLORS` key used to color-code that node
 # in the Architecture tab. Entries are ordered by priority: the first category
-# whose hints match the class name determines the node's role.
+# with a hint the class name *ends with* determines the node's role.
 _MODULE_ROLES: tuple[tuple[str, tuple[str, ...], str, str], ...] = (
     ("module_list", _MODULE_LIST_NAME_HINTS, "format_list_numbered", "blue_grey"),
-    # Checked before attention/MLP/etc. so that container blocks such as
-    # `PixtralAttentionLayer` are classified as layers by their `Layer`/`Block`
-    # suffix, not by the components they contain. Kept after norm so that
-    # `LayerNorm` remains a normalization module.
+    # Before `layer`, so that `LayerNorm` remains a normalization module.
     ("norm", _NORM_NAME_HINTS, "straighten", "green"),
+    # Also before `layer`, since the MLP hints include the compound `...MoeBlock`
+    # and `...MLPBlock` endings, which name a layer's feed-forward component
+    # rather than a layer. The longer, more specific suffix has to win over the
+    # bare `block` that `layer` would otherwise claim.
+    ("mlp", _MLP_NAME_HINTS, "account_tree", "orange"),
+    # Before attention and the rest, so that container blocks such as
+    # `PixtralAttentionLayer` are classified as layers by their `Layer`/`Block`
+    # suffix, not by the components they contain.
     ("layer", _LAYER_NAME_HINTS, "layers", "deep_purple"),
     ("attention", _UI_ATTENTION_NAME_HINTS, "hub", "red"),
-    ("mlp", _MLP_NAME_HINTS, "account_tree", "orange"),
     ("embedding", _EMBEDDING_NAME_HINTS, "grid_on", "pink"),
     ("linear", _LINEAR_NAME_HINTS, "functions", "cyan"),
     ("activation", _ACTIVATION_NAME_HINTS, "trending_up", "amber"),
     ("convolution", _CONVOLUTION_NAME_HINTS, "align_vertical_center", "teal"),
-    # Modality categories are matched last, as a fallback. A module whose name
-    # mentions a modality (e.g. `Gemma3VisionEncoderLayer` or
-    # `WhisperAudioEncoderLayer`) should still be classified by its more specific
-    # structural role (layer, attention, MLP, ...) whenever one applies, and only
-    # be tagged with the modality when nothing more fine-grained matches (e.g. a
-    # top-level `...LanguageModel`, `...VisionModel`, or `...AudioModel`
-    # container).
+    # Modality categories are matched late, since a module named for a modality
+    # (e.g. `Gemma3VisionEncoderLayer`) should still be classified by its more
+    # specific structural role whenever one applies, and only be tagged with the
+    # modality when nothing finer matches (e.g. a `...VisionModel` container).
     ("language", _LANGUAGE_NAME_HINTS, "translate", "indigo"),
     ("vision", _VISION_NAME_HINTS, "visibility", "light_blue"),
     ("audio", _AUDIO_NAME_HINTS, "graphic_eq", "purple"),
+    # Last, so that a model or encoder/decoder container carrying no more
+    # specific role is still identified as one rather than left unclassified.
+    ("model", _MODEL_NAME_HINTS, "account_balance", "blue_grey"),
 )
 
 # Icon used for modules that don't match any known role. Such modules are not
@@ -139,9 +171,9 @@ _DEFAULT_ROLE_ICON = "widgets"
 def _module_role_icon(cls: type) -> str:
     """Return the Material Icons name for a module class based on its role.
 
-    The role is inferred heuristically from the class name (e.g. attention,
-    normalization, MLP, or embedding modules). Modules that don't match any known
-    role use a neutral default icon.
+    The role is inferred heuristically from how the class name ends (e.g.
+    attention, normalization, MLP, or embedding modules). Modules whose name ends
+    in no known role use a neutral default icon.
 
     Args:
         cls: The module class to classify.
@@ -149,9 +181,8 @@ def _module_role_icon(cls: type) -> str:
     Returns:
         A Material Icons name.
     """
-    lowered = cls.__name__.lower()
     for _category, hints, icon, _color in _MODULE_ROLES:
-        if any(hint in lowered for hint in hints):
+        if _has_role(cls, hints):
             return icon
     return _DEFAULT_ROLE_ICON
 
@@ -160,8 +191,8 @@ def _module_role_category(cls: type) -> str | None:
     """Return the role category identifier for a module class.
 
     The category is inferred from the same heuristics as the module's icon, and
-    determines the color its node is given in the Architecture tab. Modules that
-    don't match any known role return `None` and retain the tree's standard color.
+    determines the color its node is given in the Architecture tab. Modules whose
+    name ends in no known role return `None` and retain the tree's standard color.
 
     Args:
         cls: The module class to classify.
@@ -170,9 +201,8 @@ def _module_role_category(cls: type) -> str | None:
         A role category identifier (e.g. `"attention"` or `"norm"`), or `None`
             when the module has no recognized role.
     """
-    lowered = cls.__name__.lower()
     for category, hints, _icon, _color in _MODULE_ROLES:
-        if any(hint in lowered for hint in hints):
+        if _has_role(cls, hints):
             return category
     return None
 
@@ -755,7 +785,7 @@ class ModelViewer(Viewer):
         # cards are easy to tell apart at a glance. They are split across two
         # rows; items use a uniform width so the two rows are pairwise aligned,
         # while the rows still reflow responsively on narrow screens.
-        top_stats: list[tuple[str, int, str]] = [
+        top_stats: list[tuple[str, int | str, str]] = [
             ("Parameters", model.num_parameters, _MATERIAL_COLORS["blue"]),
             ("Layers", model.num_layers, _MATERIAL_COLORS["deep_purple"]),
             ("Modules", model.num_modules, _MATERIAL_COLORS["indigo"]),
@@ -769,15 +799,19 @@ class ModelViewer(Viewer):
                 )
             )
         top_stats.append(("Vocabulary", model.vocab_size, _MATERIAL_COLORS["pink"]))
-        bottom_stats: list[tuple[str, int, str]] = []
+        bottom_stats: list[tuple[str, int | str, str]] = []
         if model.hidden_size:
             bottom_stats.append(
                 ("Hidden size", model.hidden_size, _MATERIAL_COLORS["teal"])
             )
         if model.intermediate_size:
-            bottom_stats.append(
-                ("Intermediate size", model.intermediate_size, _MATERIAL_COLORS["cyan"])
-            )
+            size = model.intermediate_size
+            # Some configs (e.g. Gemma 3n) list one size per layer even when every
+            # layer has the same one, so a single distinct value is still *the*
+            # intermediate size.
+            if isinstance(size, list):
+                size = size[0] if len(set(size)) == 1 else "Per layer"
+            bottom_stats.append(("Intermediate size", size, _MATERIAL_COLORS["cyan"]))
         if model.num_attention_heads:
             bottom_stats.append(
                 (
@@ -816,7 +850,12 @@ class ModelViewer(Viewer):
                             "Model type",
                             f"`{model.model_type}`" if model.model_type else "—",
                         ),
-                        ("Multimodal", "Yes" if model.is_multimodal else "No"),
+                        (
+                            "Modalities",
+                            ", ".join(
+                                modality.capitalize() for modality in model.modalities
+                            ),
+                        ),
                         (
                             "Attention",
                             f"`{model.attention_implementation}`"
@@ -1311,7 +1350,9 @@ class ModelViewer(Viewer):
         return self._tab_container(table)
 
     @staticmethod
-    def _stat_row(stats: Iterable[tuple[str, int, str]]) -> pn.viewable.Viewable:
+    def _stat_row(
+        stats: Iterable[tuple[str, int | str, str]],
+    ) -> pn.viewable.Viewable:
         """Render a row of headline statistics as colored number indicators.
 
         Each indicator has a uniform fixed width, so that when two rows are
@@ -1328,7 +1369,7 @@ class ModelViewer(Viewer):
             *[
                 pn.indicators.Number(
                     name=label,
-                    value=value,
+                    value=None if isinstance(value, str) else value,
                     font_size="22pt",
                     title_size="12pt",
                     default_color=color,
@@ -1338,8 +1379,12 @@ class ModelViewer(Viewer):
                     # and label centered within its box.
                     width=180,
                     styles={"text-align": "center"},
-                    # Render the exact value with thousands separators.
-                    format="{value:,}",
+                    # Render the exact value with thousands separators. A
+                    # non-numerical statistic passes its string value instead,
+                    # which `Number` renders literally (it formats the value
+                    # *into* this string, so one without a placeholder is used
+                    # as-is).
+                    format=value if isinstance(value, str) else "{value:,}",
                 )
                 for label, value, color in stats
             ],

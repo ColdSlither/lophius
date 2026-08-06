@@ -26,6 +26,20 @@ if TYPE_CHECKING:
     # import Panel themselves.
     from panel.reactive import Reactive
 
+
+def _has_role(cls: type, hints: tuple[str, ...]) -> bool:
+    """Determine whether a module class's name marks it as having a given role.
+
+    Args:
+        cls: The module class to classify.
+        hints: The lowercased name endings that mark the role.
+
+    Returns:
+        `True` if the class name ends with any of `hints`.
+    """
+    return cls.__name__.lower().endswith(hints)
+
+
 # Material design primary (500) colors.
 _MATERIAL_COLORS: dict[str, str] = {
     "red": "#f44336",
