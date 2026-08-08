@@ -653,15 +653,25 @@ class OutputViewer(Viewer):
             "response": {"type": "input", "func": "like"},
         }
 
-        # `response` is left unsized so that, under the `fit_columns` layout below,
-        # it absorbs the remaining two thirds.
-        widths: dict[str, Any] = {"prompt": "33%"}
+        # The 1:2 split is expressed as relative growth factors rather than as
+        # percentage widths. Tabulator resolves a percentage against the table's
+        # *full* width, ignoring the vertical scrollbar a long response set needs,
+        # so percentages summing to 100% overflow and provoke a horizontal
+        # scrollbar; growth factors instead divide the space that is actually
+        # available. Passed through `configuration`, as Panel's `widths` covers
+        # only fixed and percentage widths.
+        configuration: dict[str, Any] = {
+            "columns": [
+                {"field": "prompt", "widthGrow": 1},
+                {"field": "response", "widthGrow": 2},
+            ],
+        }
 
         table = pn.widgets.Tabulator(
             dataframe,
             titles=titles,
             formatters=formatters,
-            widths=widths,
+            configuration=configuration,
             layout="fit_columns",
             # The responses are presented for inspection only.
             disabled=True,
@@ -780,7 +790,7 @@ class OutputViewer(Viewer):
                 '[tabulator-field="token"] { font-weight: bold; }',
             ],
             sizing_mode="stretch_width",
-            height=620,
+            height=580,
         )
 
         left = pn.Column(
@@ -1005,7 +1015,7 @@ class OutputViewer(Viewer):
             color="primary",
             width=180,
             height=700,
-            styles={"overflow-y": "auto"},
+            styles={"overflow-y": "auto", "overflow-x": "hidden"},
         )
 
         # ----- Controls (above the plot) -------------------------------------
@@ -1431,8 +1441,8 @@ class OutputViewer(Viewer):
             active=0,
             color="primary",
             width=180,
-            height=700,
-            styles={"overflow-y": "auto"},
+            height=620,
+            styles={"overflow-y": "auto", "overflow-x": "hidden"},
         )
 
         # ----- Head selector (above the matrix) ------------------------------
@@ -1669,7 +1679,7 @@ class OutputViewer(Viewer):
             sortable=False,
             stylesheets=[_ATTENTION_MATRIX_STYLESHEET],
             sizing_mode="stretch_width",
-            height=620,
+            height=560,
         )
         self._attn_matrix_container.objects = [matrix]
 

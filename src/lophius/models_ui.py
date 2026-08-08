@@ -964,7 +964,7 @@ class ModelViewer(Viewer):
             value=model.chat_template or "",
             language="django",
             sizing_mode="stretch_width",
-            min_height=400,
+            min_height=640,
         )
 
         def _update_chat_template(event: Any) -> None:
@@ -1078,7 +1078,7 @@ class ModelViewer(Viewer):
             mode="form",
             menu=False,
             sizing_mode="stretch_width",
-            height=700,
+            height=640,
         )
 
         editor.param.watch(lambda event: on_edit(event.new), "value")

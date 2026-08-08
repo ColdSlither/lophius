@@ -54,16 +54,10 @@ _DEFAULT_MAX_CONTEXT_TOKENS = 8192
 # to be visually distinct from one another. When there are more models than
 # colors the sequence simply repeats.
 _MODEL_COLOR_KEYS: tuple[str, ...] = (
-    "blue",
-    "deep_purple",
-    "teal",
-    "orange",
-    "pink",
-    "green",
-    "indigo",
     "red",
+    "green",
+    "orange",
     "cyan",
-    "amber",
 )
 
 
