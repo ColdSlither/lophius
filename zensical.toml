@@ -42,6 +42,7 @@ nav = [
   "index.md",
   "tutorial.md",
   "reference.md",
+  "credits.md",
 ]
 
 # With the "extra_css" option you can add your own CSS styling to customize
