@@ -8,6 +8,20 @@ authors = [
     { name = "Philipp Emanuel Weidmann", email = "pew@worldwidemann.com" }
 ]
 requires-python = ">=3.10"
+keywords = ["llm", "transformer"]
+classifiers = [
+    "Development Status :: 5 - Production/Stable",
+    "Environment :: GPU",
+    "Intended Audience :: Science/Research",
+    "License :: OSI Approved :: GNU Affero General Public License v3 or later (AGPLv3+)",
+    "Topic :: Scientific/Engineering :: Artificial Intelligence",
+    "Programming Language :: Python :: 3",
+    "Programming Language :: Python :: 3.10",
+    "Programming Language :: Python :: 3.11",
+    "Programming Language :: Python :: 3.12",
+    "Programming Language :: Python :: 3.13",
+    "Programming Language :: Python :: 3.14",
+]
 dependencies = [
     "accelerate~=1.14",
     "datasets~=5.0",
@@ -35,6 +49,13 @@ dev = [
     "ty>=0.0.55",
     "zensical>=0.0.51",
 ]
+
+[project.urls]
+Homepage = "https://lophius.org"
+Documentation = "https://lophius.org/tutorial"
+Repository = "https://github.com/p-e-w/lophius.git"
+Issues = "https://github.com/p-e-w/lophius/issues"
+Changelog = "https://github.com/p-e-w/lophius/releases"
 
 [build-system]
 requires = ["uv_build>=0.11.21,<0.12.0"]
