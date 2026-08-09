@@ -1,13 +1,13 @@
-<img width="128" align="right" alt="Logo" src="./docs/images/logo.png" />
+<img width="128" align="right" alt="Logo" src="docs/images/logo.png" />
 
 # Lophius: A workbench for language model research<br><br>[![Discord](https://img.shields.io/discord/1535898067386236928?color=5865F2&label=discord&labelColor=black&logo=discord&logoColor=white&style=for-the-badge)](https://discord.gg/jKSzmWMBAH) [![Follow us on Hugging Face](https://huggingface.co/datasets/huggingface/badges/resolve/main/follow-us-on-hf-md-dark.svg)](https://huggingface.co/lophius-org)
 
 ### See https://lophius.org for details!
 
 <picture>
-    <source media="(prefers-color-scheme: dark)" srcset="./docs/images/model_dark.png">
-    <source media="(prefers-color-scheme: light)" srcset="./docs/images/model_light.png">
-    <img alt="Screenshot" src="./docs/images/model_light.png">
+    <source media="(prefers-color-scheme: dark)" srcset="docs/images/model_dark.png">
+    <source media="(prefers-color-scheme: light)" srcset="docs/images/model_light.png">
+    <img alt="Screenshot" src="docs/images/model_light.png">
 </picture>
 
 
