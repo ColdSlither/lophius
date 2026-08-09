@@ -79,6 +79,9 @@ _WHITESPACE_GLYPHS = {" ": "\u00b7", "\t": "\u21e5", "\n": "\u21b5", "\r": "\u21
 # column via a `tabulator-field` HTML attribute, not a class.
 _TOKEN_COLUMN_STYLESHEET = '[tabulator-field="token"] { font-family: monospace; }'
 
+# Renders code-font elements in the surrounding text color.
+_CODE_COLOR_STYLESHEET = "code { color: inherit !important; }"
+
 
 def _token_text(tokenizer: PreTrainedTokenizerBase, token_id: int) -> str:
     """Return a token id's readable text, with whitespace shown as glyphs.

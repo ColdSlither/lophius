@@ -36,6 +36,7 @@ from panel.viewable import Viewer
 
 from .outputs import Generation, Output, Outputs
 from .shared import (
+    _CODE_COLOR_STYLESHEET,
     _MATERIAL_COLORS,
     _SEED,
     _TOKEN_COLUMN_STYLESHEET,
@@ -735,6 +736,7 @@ class OutputViewer(Viewer):
             margin=(0, 10),
             styles={"font-size": "1rem"},
             sizing_mode="stretch_width",
+            stylesheets=[_CODE_COLOR_STYLESHEET],
         )
         table = pn.widgets.Tabulator(
             titles={

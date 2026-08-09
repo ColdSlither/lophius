@@ -28,13 +28,6 @@ a.header-anchor {
 }
 
 /*
- * Render code-font elements in the regular text color.
- */
-code {
-    color: inherit !important;
-}
-
-/*
  * Allow the tree to occupy the full width of the container.
  */
 .MuiRichTreeView-root {

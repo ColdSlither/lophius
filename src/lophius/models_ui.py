@@ -36,6 +36,7 @@ from transformers import PretrainedConfig
 
 from .models import _ATTENTION_NAME_HINTS, _NORM_NAME_HINTS, Model, Models
 from .shared import (
+    _CODE_COLOR_STYLESHEET,
     _MATERIAL_COLORS,
     _TOKEN_COLUMN_STYLESHEET,
     _has_role,
@@ -898,6 +899,7 @@ class ModelViewer(Viewer):
                     + ("\n".join(norm_lines) or "—"),
                     margin=(0, 10),
                     styles={"font-size": "1rem"},
+                    stylesheets=[_CODE_COLOR_STYLESHEET],
                 ),
             ],
             title="Architecture",
@@ -1519,6 +1521,7 @@ class ModelViewer(Viewer):
                     margin=0,
                     sizing_mode="stretch_width",
                     styles={"font-size": "1rem"},
+                    stylesheets=[_CODE_COLOR_STYLESHEET],
                 ),
                 sizing_mode="stretch_width",
                 margin=(2, 10),
