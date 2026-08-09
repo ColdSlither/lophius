@@ -101,6 +101,9 @@ model = lophius.load("Qwen/Qwen3.5-4B")
 model
 ```
 
+![Screenshot](images/model_light.png#only-light)
+![Screenshot](images/model_dark.png#only-dark)
+
 [:lucide-arrow-right: &nbsp; See the Tutorial](tutorial){ .md-button .md-button--primary }
 
 <br>
