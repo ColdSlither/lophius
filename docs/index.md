@@ -73,9 +73,9 @@ It gives you the convenience of GUIs when you want it,<br id="tagline-break">
 and the raw power of Python when you need it.
 
 <div class="link-buttons" markdown>
-[:simple-github:{style="color: #181717"} &nbsp; GitHub](#){ .md-button }
-[:simple-huggingface:{style="color: #FFD21E"} &nbsp; Hugging Face](#){ .md-button }
-[:simple-discord:{style="color: #5865F2"} &nbsp; Discord](#){ .md-button }
+[:simple-github:{style="color: #181717"} &nbsp; GitHub](https://github.com/p-e-w/lophius){ .md-button target="_blank" }
+[:simple-huggingface:{style="color: #FFD21E"} &nbsp; Hugging Face](https://huggingface.co/lophius-org){ .md-button target="_blank" }
+[:simple-discord:{style="color: #5865F2"} &nbsp; Discord](https://discord.gg/jKSzmWMBAH){ .md-button target="_blank" }
 </div>
 
 </div>

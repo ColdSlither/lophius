@@ -303,6 +303,14 @@ generator = false
 icon = "fontawesome/brands/github"
 link = "https://github.com/p-e-w/lophius"
 
+[[project.extra.social]]
+icon = "fontawesome/brands/hugging-face"
+link = "https://huggingface.co/lophius-org"
+
+[[project.extra.social]]
+icon = "fontawesome/brands/discord"
+link = "https://discord.gg/jKSzmWMBAH"
+
 # ----------------------------------------------------------------------------
 # In this section you can configure the Markdown extensions that are used when
 # rendering your documentation. We enable the most useful extensions by default,
