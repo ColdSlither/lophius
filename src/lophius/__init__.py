@@ -87,12 +87,10 @@ def init() -> None:
 
         display(
             HTML(
-                '<font color="yellow">'
                 "<b>Lophius supports Colab on a best-effort basis.</b> "
                 "Most things work, but interactivity can be flaky because of "
                 "fundamental limitations of Colab's frontend-backend "
                 "communication channel."
-                "</font>"
             )
         )
 
