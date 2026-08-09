@@ -104,6 +104,7 @@ model
 [:lucide-arrow-right: &nbsp; See the Tutorial](tutorial){ .md-button .md-button--primary }
 
 <br>
+
 <div class="fake-h2" markdown>Features</div>
 
 <div class="features" markdown>
@@ -147,4 +148,31 @@ model
 <div markdown>
 
 </div>
+</div>
+
+<div class="fake-h2" markdown>Supported models</div>
+
+<div style="max-width: 55em;" markdown>
+
+Lophius implements sophisticated heuristics to access model internals uniformly across
+different model architectures. It is expected to work with the vast majority of model
+families supported by Transformers. The following models have been tested manually and
+found to work:
+
+- Gemma 4 Dense, MoE, and PLE (`Gemma4ForConditionalGeneration`)
+- Gemma 3n (`Gemma3nForConditionalGeneration`) *(requires installing the `timm` package)*
+- Gemma 3 (`Gemma3ForConditionalGeneration`)
+- Gemma 2 (`Gemma2ForCausalLM`)
+- DeepSeek V4 (`DeepseekV4ForCausalLM`)
+- Inkling (`InklingForConditionalGeneration`)
+- Hy3 (`HYV3ForCausalLM`)
+- GLM-5.1 and GLM-5.2 (`GlmMoeDsaForCausalLM`)
+- GLM-4.7-Flash (`Glm4MoeLiteForCausalLM`)
+- Qwen3.5 and Qwen3.6 Dense (`Qwen3_5ForConditionalGeneration`)
+- Qwen3.5 and Qwen3.6 MoE (`Qwen3_5MoeForConditionalGeneration`)
+- MiniMax-M2.7 (`MiniMaxM2ForCausalLM`)
+- Mistral Small 4 (`Mistral3ForConditionalGeneration`)
+- GPT-OSS (`GptOssForCausalLM`)
+- Phi-4 (`Phi3ForCausalLM`)
+
 </div>
