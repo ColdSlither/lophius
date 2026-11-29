@@ -1,0 +1,106 @@
+id: qwen3.5-4b-ocstyle-lora
+title: Qwen3.5-4B OC-style LoRA (Qwen3.5-4B-decensored-mild + r16 SFT on a teacher-generated OC corpus)
+family: Qwen3.5
+params_b: 4.21
+format: LoRA adapter (r=16, alpha=32, 7 proj modules, 21,233,664 trainable of 4,226,984,960 = 0.50%)
+parents: [qwen3.5-4b-decensored-mild]
+tags: [lora, qlora, sft, style, oc, claire, romie, local, clean-provenance]
+provenance:
+  source: "generated for this run by a local teacher (Qwen3.6-35B-abliterated) from the user's own character bibles"
+  license: "no third-party text: corpus is synthetic"
+  pulled: "2026-11-29"
+  notes: "No scraped text. The obvious corpus on this box (/mnt/thoth/datasets/literotica, ~1.45M words of scraped erotic fiction) was deliberately NOT used: its tails carry author notices refusing AI training and asserting all rights reserved. Cast: claire, romie, abby, khadijah, caprice, descendant."
+
+artifacts:
+  local_dir: /mnt/oya-storage/models/lora/qwen3.5-4b-decensored-mild-ocstyle
+  total_bytes: 84968408
+  files:
+    - path: adapter_model.safetensors
+      sha256: 1a0dce9bdc5e2741eefc19d7b54b9d8a6d8243c14ede0b1926ee66e02f75285e
+      bytes: 84968408
+    - path: /mnt/oya-storage/projects/oc-corpus/corpus.jsonl
+      sha256: 9ccd23e322e8752f6b74758ad34fefef0f90baf8ee50553457434ff1b456bf9d
+      bytes: 2200000
+    - path: /mnt/oya-storage/projects/oc-corpus/scenarios.jsonl
+      sha256: 6976309fa5207d2264fc1cb390158c62e8ca54d4ca957c3f23818e5dca9ad909
+      bytes: 140000
+    - path: /mnt/oya-storage/projects/oc-corpus/dataset/train.jsonl
+      sha256: 7d4c51af50f44740214fcbfc2c54d0f009d265506aee5430295ded4a62120aef
+      bytes: 2234114
+    - path: /mnt/oya-storage/projects/oc-corpus/dataset/val.jsonl
+      sha256: da4a841411bbab0ab57913cc3dd62810ddcbbad139f37effa49e5287dfdd3375
+      bytes: 137572
+  vault_note: "Projects/AI Art Stack - the six character bibles this corpus was written from"
+
+techniques:
+  - kind: teacher-corpus-generation
+    tool: gen_corpus.py (local, stdlib only)
+    tool_version: "v1 (359 deduped premises -> 357 scenes in 10616s)"
+    params:
+      teacher: Qwen3.6-35B-abliterated (local llama.cpp server, port 8081)
+      temperature: 0.9
+      max_tokens: 1400
+      concurrency: 4
+      premises: 359
+      verified_words: 349651
+      qc_name_typo_fixes: 28
+      qc_em_dashes_stripped: 75
+      qc_scenes_dropped_cliche: 2
+    notes: "QC at write time: cast-name typo repair (Claie->Claire x6, Khadi->Khadijah x3, Abb b ey->Abby x1, Capice->Caprice x1 and others), em-dash stripping, and a cliche score against a 31-phrase anti-slop contract. Without the typo pass the student would have learned to misspell the characters."
+    date: "2026-11-29"
+  - kind: qlora-sft
+    tool: qlora_sft.py (peft + transformers 5.x + bitsandbytes)
+    tool_version: "transformers 5.x, torch 2.11.0+cu128, 4-bit nf4"
+    params:
+      rank: 16
+      alpha: 32
+      lora_dropout: 0.05
+      lr: 1.0e-4
+      epochs: 3
+      max_len: 1536
+      batch: 1
+      grad_accum: 8
+      optimizer: paged_adamw_8bit
+      steps: 126
+      train_loss_final: 1.2586
+      wall_seconds: 2866
+    scorer: "assistant-turn-only loss masking; labels[:prompt_len] = -100; 336 train / 21 val"
+    notes: "Lost one run to CUDA OOM: the mid-training eval spike fired at step 40 and needed 5.68 GiB more. Fixed with eval_strategy=no plus PYTORCH_CUDA_ALLOC_CONF=expandable_segments:True."
+    date: "2026-11-29"
+
+metrics:
+  - name: held_out_loss
+    split: "21 scenes withheld from training, assistant tokens only"
+    n: 21
+    before: 1.5642
+    after: 1.3167
+    unit: nats
+    direction: lower-better
+    method: "mean cross-entropy base vs base+adapter. Improved on 21/21 scenes, 0 worse, 0 tied. mean paired delta -0.2475, sd 0.0638 (about 4 sigma), median -0.2305."
+    artifact: /mnt/oya-storage/projects/oc-corpus/lik_base.json + lik_lora.json
+    date: "2026-11-29"
+  - name: held_out_perplexity
+    split: "same 21 withheld scenes"
+    n: 21
+    before: 4.779
+    after: 3.731
+    unit: ppl
+    direction: lower-better
+    method: "exp(mean loss): a 21.9% reduction. Every character improved (descendant -0.331, caprice -0.267, romie -0.219, khadijah -0.218, abby -0.210, claire -0.204)."
+    artifact: /mnt/oya-storage/projects/oc-corpus/lik_lora.json
+    date: "2026-11-29"
+
+lessons:
+  - "Generate the corpus yourself when no clean one exists. It removes the licensing question entirely and targets the actual goal (these OCs), which a scraped generic corpus would not."
+  - "Held-out loss is the right instrument for a style adapter. Generation-based scoring is UNUSABLE on this base: it narrates a Thinking Process plan for over 900 tokens before writing any prose, so every sample is plan rather than fiction. No prompt instruction stopped it and the adapter inherited the habit."
+  - "Do not trust an eval before looking at its raw output. Two runs produced confident, meaningless numbers because the model was emitting nothing but chain-of-thought, and no metric complained."
+  - "The base model's planning behaviour is a deployment problem, not a training problem: suppress it at inference (reasoning parser, or a non-thinking chat template) before using this adapter for prose."
+  - "Name-typo QC is load-bearing: the teacher misspelled cast names 28 times in 357 scenes."
+
+links:
+  skill: local-llm-lora-sft
+  skill_ref: local-llm-lora-sft/references/corpus-generation.md
+  registry_skill: model-registry
+  base_model: qwen3.5-4b-decensored-mild
+  workdir: /mnt/oya-storage/projects/oc-corpus
+  bibles: /home/rell/obsidian-vault/Projects/AI Art Stack/
