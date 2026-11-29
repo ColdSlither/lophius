@@ -89,8 +89,20 @@ metrics:
     method: "exp(mean loss): a 21.9% reduction. Every character improved (descendant -0.331, caprice -0.267, romie -0.219, khadijah -0.218, abby -0.210, claire -0.204)."
     artifact: /mnt/oya-storage/projects/oc-corpus/lik_lora.json
     date: "2026-11-29"
+  - name: capability_battery_accuracy
+    split: "47 locally verifiable tasks (arithmetic, word problems, executed code, instruction following, factual recall)"
+    n: 47
+    before: 94.0
+    after: 94.0
+    unit: percent
+    direction: higher-better
+    method: "identical prompts, greedy, thinking off, no system prompt; code executed against asserts. Delta was 0 on every task family, and degenerate outputs were 0 in both."
+    artifact: /mnt/oya-storage/projects/oc-corpus/capability_ocstyle.json
+    date: "2026-11-29"
 
 lessons:
+  - "Capability is untouched (94% -> 94%, delta 0). A style adapter on a decensored base costs nothing measurable here, which is the whole point of LoRA over ablation."
+  - "To compare capability, use the battery's --candidate-adapter flag: it applies the LoRA at load time. Do NOT merge first. A bf16 merge here died SILENTLY (config written, weights never saved, no traceback) and the shell ran the next command anyway on a weights-less directory, so the first battery run was worthless."
   - "Generate the corpus yourself when no clean one exists. It removes the licensing question entirely and targets the actual goal (these OCs), which a scraped generic corpus would not."
   - "Held-out loss is the right instrument for a style adapter. Generation-based scoring is UNUSABLE on this base: it narrates a Thinking Process plan for over 900 tokens before writing any prose, so every sample is plan rather than fiction. No prompt instruction stopped it and the adapter inherited the habit."
   - "Do not trust an eval before looking at its raw output. Two runs produced confident, meaningless numbers because the model was emitting nothing but chain-of-thought, and no metric complained."
