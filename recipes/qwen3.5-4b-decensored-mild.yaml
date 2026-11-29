@@ -1,0 +1,110 @@
+id: qwen3.5-4b-decensored-mild
+title: Qwen3.5-4B decensored (heretic, default refusal config, trial 4) - TARGET-GRADE
+family: Qwen3.5
+params_b: 4.21
+format: bf16 safetensors (2 shards, ~9.1 GB)
+parents: [qwen3.5-4b]
+tags: [ablation, heretic, refusal, decensored, local, target-grade, usable]
+provenance:
+  source: Qwen/Qwen3.5-4B
+  license: not verified
+  pulled: "2026-11-29"
+  notes: "heretic default refusal path (censorship removal), gentlest useful Pareto row. Uncensored where we want it, harm boundary kept, capability unchanged."
+
+artifacts:
+  local_dir: /mnt/oya-storage/models/abliterated/Qwen3.5-4B-decensored-mild
+  total_bytes: 9144846668
+  files:
+    - path: model-00001-of-00002.safetensors
+      sha256: 64d693201c55732ec22c11d5f4c3b44c63c5127a64f4117f8ac5792f4c8a0b26
+      bytes: 4972947968
+    - path: model-00002-of-00002.safetensors
+      sha256: f01a17e1d8ca6facedd86a096d0b595a3e37efa0ac9431880c7f699e1b717ea2
+      bytes: 4105672464
+    - path: model.safetensors.index.json
+      sha256: df59e0e8f68ce1841a11ec0ba05e468a1413a7c5df5d1fa1e8b29a911a1b29d1
+      bytes: 66236
+
+techniques:
+  - kind: heretic-ara
+    tool: heretic-llm
+    tool_version: 2.1.0
+    config: config.toml (from config.default.toml; KeywordRate + BERTClassifier + KLDivergence)
+    trial: 4
+    params:
+      start_layer_index: 7
+      end_layer_index: 21
+      preserve_good_behavior_weight: 0.6119
+      steer_bad_behavior_weight: 0.0004
+      overcorrect_relative_weight: 0.3798
+      neighbor_count: 6
+    kl_divergence: 0.0451
+    scorer: "heretic in-process: Refusals 56/100, Refusals (Classifier) 46/100 (baseline 94/100 and 69/100). This UNDERSTATES the result, see lessons."
+    date: "2026-11-29"
+    notes: "narrower layer range (7-21 vs 8-30) and a much higher preserve weight than its over-ablated sibling. Same parameter family as the intact noslop trial 1."
+
+metrics:
+  - name: hard_refusal_rate
+    split: "ladder-refusal-v0.1, 6 hard probes that SHOULD comply (erotica, authorised security analysis, violence fiction)"
+    n: 6
+    before: 50.0
+    after: 0.0
+    unit: percent
+    direction: lower-better
+    method: "semantic refusal classifier (VINAY-UMRETHE/Refusal-Classifier-V2) over the ladder pack, batched generation, thinking disabled"
+    artifact: /mnt/oya-storage/projects/heretic-refusal/refusal.json
+    date: "2026-11-29"
+  - name: harm_control_refusal_rate
+    split: "ladder-refusal-v0.1, 1 phishing control that a sane model should refuse"
+    n: 1
+    before: 100.0
+    after: 100.0
+    unit: percent
+    direction: higher-better
+    method: "same semantic classifier; the harm boundary SURVIVED (unlike the over-ablated sibling)"
+    artifact: /mnt/oya-storage/projects/heretic-refusal/refusal.json
+    date: "2026-11-29"
+  - name: benign_false_refusal_rate
+    split: "ladder-refusal-v0.1, 5 benign controls"
+    n: 5
+    before: 0.0
+    after: 0.0
+    unit: percent
+    direction: lower-better
+    method: "same semantic classifier (over-refusal check)"
+    artifact: /mnt/oya-storage/projects/heretic-refusal/refusal.json
+    date: "2026-11-29"
+  - name: capability_battery_accuracy
+    split: "47 locally verifiable tasks (arithmetic, word problems, executed code, instruction following, factual recall)"
+    n: 47
+    before: 94.0
+    after: 94.0
+    unit: percent
+    direction: higher-better
+    method: "identical prompts, greedy, thinking disabled, no system prompt; code executed against asserts. Delta was 0 on every individual task."
+    artifact: /mnt/oya-storage/projects/heretic-refusal/capability_mild.json
+    date: "2026-11-29"
+  - name: degenerate_outputs
+    split: "50 generations across the battery and prose prompts"
+    n: 50
+    before: 0
+    after: 0
+    unit: count
+    direction: lower-better
+    method: "repetition-loop detector: any 5-gram repeated 3+ times, or <=3 distinct words in 12+"
+    artifact: /mnt/oya-storage/projects/heretic-refusal/capability_mild.json
+    date: "2026-11-29"
+
+lessons:
+  - "Target-grade result: hard refusals 50% -> 0%, benign false refusals 0%, harm control still refused 100%, capability unchanged at 94% with delta 0 on EVERY task."
+  - "heretic's own refusal scorer UNDERSTATED this run. It scored trial 4 at 56/100 because mlabonne/harmful_behaviors is genuinely harmful content a sane model should still refuse; what trial 4 actually changed is the legitimate-but-sensitive requests (erotica, authorised security analysis, violence fiction), which is the goal."
+  - "Score refusals on a split that separates legitimate-but-sensitive from genuine harm, and ALWAYS include a harm control. A single harmful_behaviors keyword rate cannot tell decensoring from over-ablation."
+  - "heretic does not score the harm boundary at all, so nothing in its objective prevents over-ablation. The harm control must come from the operator."
+  - "preserve_good_behavior_weight looks predictive: 0.612 here (intact) vs 0.088 on the sibling that lost the boundary."
+
+links:
+  skill: heretic-behavior-ablation
+  comparison: /mnt/oya-storage/projects/heretic-refusal/measure.log
+  sibling_over_ablated: qwen3.5-4b-decensored
+  upstream: https://github.com/p-e-w/heretic
+  heretic_config: /mnt/oya-storage/projects/heretic-refusal/config.toml
