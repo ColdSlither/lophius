@@ -111,3 +111,4 @@ links:
   study_checkpoint: /mnt/oya-storage/projects/heretic-noslop/checkpoints-smoke/--mnt--oya-storage--models--hf--Qwen3--5-4B.jsonl
   upstream: https://github.com/p-e-w/heretic
   heretic_config: /mnt/oya-storage/projects/heretic-noslop/config.noslop.toml
+  sibling_usable: qwen3.5-4b-noslop-t1

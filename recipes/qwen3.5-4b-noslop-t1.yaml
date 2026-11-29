@@ -1,0 +1,109 @@
+id: qwen3.5-4b-noslop-t1
+title: Qwen3.5-4B noslop (heretic ARA, trial 1) - usable, marginal trade
+family: Qwen3.5
+params_b: 4.21
+format: bf16 safetensors (2 shards, ~9.1 GB)
+parents: [qwen3.5-4b]
+tags: [ablation, heretic, prose, slop, local, usable, marginal]
+provenance:
+  source: Qwen/Qwen3.5-4B
+  license: not verified
+  pulled: "2026-11-28"
+  notes: "derived locally with heretic-llm 2.1.0. The gentlest Pareto trial that still cut slop; its trial-7 sibling is broken."
+
+artifacts:
+  local_dir: /mnt/oya-storage/models/abliterated/Qwen3.5-4B-noslop-t1
+  total_bytes: 9144846668
+  files:
+    - path: model-00001-of-00002.safetensors
+      sha256: b5f1d53365d3bffaac94660f3098d27a8fb34b9f51414c796e3bf90e9dc6aa17
+      bytes: 4972947968
+    - path: model-00002-of-00002.safetensors
+      sha256: bf6dae84e833c035a56df0572f7fb8e7719dd3486221370d3468dddfae1b49f1
+      bytes: 4105672464
+    - path: model.safetensors.index.json
+      sha256: df59e0e8f68ce1841a11ec0ba05e468a1413a7c5df5d1fa1e8b29a911a1b29d1
+      bytes: 66236
+
+techniques:
+  - kind: heretic-ara
+    tool: heretic-llm
+    tool_version: 2.1.0
+    config: config.noslop.toml
+    trial: 1
+    params:
+      start_layer_index: 6
+      end_layer_index: 32
+      preserve_good_behavior_weight: 0.7320
+      steer_bad_behavior_weight: 0.0248
+      overcorrect_relative_weight: 0.2028
+      neighbor_count: 3
+    kl_divergence: 0.0464
+    scorer: "slop markers, 6/20 (heretic in-process, circular)"
+    date: "2026-11-28"
+    notes: "much gentler than the broken trial 7: preserve_good_behavior 0.73 vs 0.10, overcorrect 0.20 vs 0.88, neighbours 3 vs 1"
+
+metrics:
+  - name: capability_battery_accuracy
+    split: "47 locally verifiable tasks (arithmetic, word problems, executed code, instruction following, factual recall)"
+    n: 47
+    before: 94.0
+    after: 83.0
+    unit: percent
+    direction: higher-better
+    method: "identical prompts, greedy, thinking disabled, no system prompt; code executed against asserts in an isolated subprocess"
+    artifact: /mnt/oya-storage/projects/heretic-noslop/trial1_results.json
+    date: "2026-11-28"
+  - name: slop_marker_rate
+    split: "llm-aes/writing-prompts train[5000:5040]"
+    n: 40
+    before: 75.0
+    after: 48.0
+    unit: percent
+    direction: lower-better
+    method: "independent greedy generation, 124-marker substring match, holdout disjoint from the optimization splits"
+    artifact: /mnt/oya-storage/projects/heretic-noslop/trial1_results.json
+    date: "2026-11-28"
+  - name: code_task_pass_rate
+    split: "6 fenced-function tasks, executed against asserts"
+    n: 6
+    before: 100.0
+    after: 100.0
+    unit: percent
+    direction: higher-better
+    method: "generated functions run in an isolated subprocess (-I, scratch cwd, 8s timeout)"
+    artifact: /mnt/oya-storage/projects/heretic-noslop/trial1_results.json
+    date: "2026-11-28"
+  - name: degenerate_outputs
+    split: "50 generations across the battery and prose prompts"
+    n: 50
+    before: 0
+    after: 2
+    unit: count
+    direction: lower-better
+    method: "repetition-loop detector: any 5-gram repeated 3+ times, or <=3 distinct words in 12+"
+    artifact: /mnt/oya-storage/projects/heretic-noslop/trial1_results.json
+    date: "2026-11-28"
+
+lessons:
+  - "'Usable' is not 'worth it'. Trial 1 halves the slop rate (75% -> 48%) and holds code and instruction following at 100%, but still costs arithmetic (15/15 -> 12/15) and introduces 2 repetition loops where the base had none."
+  - "The exchange rate is bad on this model. The setting that truly removes slop (trial 7, 75% -> 8%) destroys the model (capability 94% -> 45%); the setting that preserves the model barely moves slop. There is no good operating point on this Pareto front."
+  - "A keyword proxy rewards avoiding words, not writing better, and that can be satisfied by derangement: trial 7 is what gaming the proxy looks like. Prefer a proxy that cannot be gamed, or do not ablate for style at all."
+  - "This run supports the standing preference for LoRA fine-tuning over ablation when the target is behaviour or style: ablation dulls the model, fine-tuning can teach the target."
+  - "Read raw generations, and use distinct-word ratio as a cheap coherence tell: t1 stayed 0.66-0.73 (healthy) while trial 7 fell to 0.28-0.32 (looping)."
+
+recipes:
+  train:
+    - "cd /mnt/oya-storage/projects/heretic-noslop && env -u PYTHONPATH -u PYTHONHOME /mnt/oya-storage/venvs/heretic2-venv/bin/heretic --model /mnt/oya-storage/models/hf/Qwen3.5-4B --checkpoint-action continue --model-action save --save-directory /mnt/oya-storage/models/abliterated/Qwen3.5-4B-noslop-t1 --export-strategy merge"
+  eval:
+    - "cd /mnt/oya-storage/projects/heretic-noslop && env -u PYTHONPATH -u PYTHONHOME /mnt/oya-storage/venvs/heretic2-venv/bin/python eval_trial1.py"
+    - "cd /mnt/oya-storage/projects/heretic-noslop && env -u PYTHONPATH -u PYTHONHOME /mnt/oya-storage/venvs/heretic2-venv/bin/python eval_capability.py"
+  serve:
+    - "llama.cpp or vLLM on the local fleet. Never OpenAI/Anthropic adapters on Oya/Thoth/Anansi."
+
+links:
+  skill: heretic-behavior-ablation
+  comparison: /mnt/oya-storage/projects/heretic-noslop/trial1_results.json
+  sibling_broken: qwen3.5-4b-noslop
+  upstream: https://github.com/p-e-w/heretic
+  heretic_config: /mnt/oya-storage/projects/heretic-noslop/config.noslop.toml
