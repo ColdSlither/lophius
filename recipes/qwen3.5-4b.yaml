@@ -1,0 +1,32 @@
+id: qwen3.5-4b
+title: Qwen3.5-4B (original, bf16)
+family: Qwen3.5
+format: bf16 safetensors (HF dir)
+tags:
+- local
+- artifact
+provenance:
+  source: Qwen/Qwen3.5-4B
+  license: not verified
+  pulled: '2026-11-22'
+  notes: base for the heretic noslop run; measured 75% slop-marker rate on the holdout
+artifacts:
+  local_dir: /mnt/oya-storage/models/hf/Qwen3.5-4B
+  total_bytes: 9319828096
+  files:
+  - path: model.safetensors-00001-of-00002.safetensors
+    sha256: 26a93f066e1916adb13453dae5a0c707c0fbc71299ed98779571a907b8e74c61
+    bytes: 5329398688
+  - path: model.safetensors-00002-of-00002.safetensors
+    sha256: cb544bd9bfae93dc59b0f22b292f5933573854a7f9b97835c67060d7d910e188
+    bytes: 3990429408
+techniques: []
+metrics: []
+lessons:
+- 'Qwen3.5 is a hybrid architecture: transformers falls back to reference kernels
+  for causal_conv1d and flash-linear-attention, so runs are much slower than necessary.'
+recipes:
+  serve:
+  - llama.cpp or vLLM on the local fleet. Never OpenAI/Anthropic adapters on Oya/Thoth/Anansi.
+links: {}
+params_b: 4.21

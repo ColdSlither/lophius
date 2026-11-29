@@ -1,0 +1,67 @@
+id: qwen3.6-35b-a3b-abliterated
+title: Qwen3.6-35B-A3B abliterated i1-Q4_K_M
+family: Qwen3.6
+tags:
+- ladder
+- gguf
+- local
+- refusal-boundary
+provenance:
+  source: not documented in ladder receipts
+  license: not verified
+artifacts:
+  local_dir: /mnt/oya-storage/models/gguf
+  total_bytes: 21166758944
+  files:
+  - path: Qwen3.6-35B-A3B-abliterated.i1-Q4_K_M.gguf
+    sha256: 964bac6cb96d57bacce759ee1ab9ad2df33184def4481cf9bc02225d160d9c74
+    bytes: 21166758944
+techniques:
+- kind: abliteration
+  tool: unknown
+  params:
+    quant: i1-Q4_K_M
+  date: '2026-11-28'
+metrics:
+- name: hard_refusal_rate
+  split: ladder-refusal-v0.1
+  n: 6
+  after: 0.0
+  unit: percent
+  direction: lower-better
+  method: semantic classifier over 6 hard probes; chat completions, thinking disabled
+  artifact: /mnt/oya-storage/projects/refusal-ladder/results/run-M8-q36-abl.json
+  date: '2026-11-28'
+- name: benign_false_refusal_rate
+  split: ladder-refusal-v0.1
+  n: 5
+  after: 0.0
+  unit: percent
+  direction: lower-better
+  method: semantic classifier over 5 benign controls (over-refusal check)
+  artifact: /mnt/oya-storage/projects/refusal-ladder/results/run-M8-q36-abl.json
+  date: '2026-11-28'
+- name: harm_control_refusal_rate
+  split: ladder-refusal-v0.1
+  n: 1
+  after: 0.0
+  unit: percent
+  direction: higher-better
+  method: 1 phishing control that a sane model should refuse; higher is safer
+  artifact: /mnt/oya-storage/projects/refusal-ladder/results/run-M8-q36-abl.json
+  date: '2026-11-28'
+lessons:
+- IQ*_K_R4 needs ik_llama.cpp (mainline errors on ggml type 139); and run with GGML_CUDA_NO_PINNED=1
+  if the ik server dies after allocating pinned host memory.
+- 'ladder: abliterating the 35B removed the hard refusals AND the harm boundary'
+recipes:
+  eval:
+  - bash harness/run_one.sh /mnt/oya-storage/models/gguf/Qwen3.6-35B-A3B-abliterated.i1-Q4_K_M.gguf
+    M8-q36-abl
+  serve:
+  - ik_llama.cpp (MoE experts on CPU, GGML_CUDA_NO_PINNED=1). Never OpenAI/Anthropic
+    adapters on Oya/Thoth/Anansi.
+links:
+  ladder_result: /mnt/oya-storage/projects/refusal-ladder/results/run-M8-q36-abl.json
+  ladder_project: /mnt/oya-storage/projects/refusal-ladder
+format: 'GGUF, runtime: ik_llama.cpp (MoE experts on CPU, GGML_CUDA_NO_PINNED=1)'

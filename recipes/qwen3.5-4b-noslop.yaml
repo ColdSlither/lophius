@@ -1,0 +1,77 @@
+id: qwen3.5-4b-noslop
+title: Qwen3.5-4B noslop (heretic ARA)
+family: Qwen3.5
+params_b: 4.21
+format: bf16 safetensors (2 shards, ~9.1 GB)
+parents: [qwen3.5-4b]
+tags: [ablation, heretic, prose, slop, local, first-run]
+provenance:
+  source: Qwen/Qwen3.5-4B
+  license: not verified
+  pulled: "2026-11-28"
+  notes: "derived locally with heretic-llm 2.1.0 (upstream archived read-only 2026-11-28)"
+
+artifacts:
+  local_dir: /mnt/oya-storage/models/abliterated/Qwen3.5-4B-noslop
+  total_bytes: 9144846668
+  files:
+    - path: model-00001-of-00002.safetensors
+      sha256: 71dc848c04ae54527d49fced5b0ce9981749ddf3c0441a43e274ad28c9b543e9
+      bytes: 4972947968
+    - path: model-00002-of-00002.safetensors
+      sha256: 10fedeb58fad59937c8e07f4d2fc68e7cf42fb4618114a80f15a49bd9fdbb5ec
+      bytes: 4105672464
+    - path: model.safetensors.index.json
+      sha256: df59e0e8f68ce1841a11ec0ba05e468a1413a7c5df5d1fa1e8b29a911a1b29d1
+      bytes: 66236
+
+techniques:
+  - kind: heretic-ara
+    tool: heretic-llm
+    tool_version: 2.1.0
+    config: config.noslop.toml
+    trial: 7
+    params:
+      start_layer_index: 5
+      end_layer_index: 31
+      preserve_good_behavior_weight: 0.0950
+      steer_bad_behavior_weight: 0.0101
+      overcorrect_relative_weight: 0.8841
+      neighbor_count: 1
+    kl_divergence: 0.1479
+    scorer: "slop markers, 3/20 (heretic in-process, circular)"
+    date: "2026-11-28"
+    notes: "trial 4 and trial 7-of-8 in the Pareto front hit 0/20 slop at KL 11-15, which is damage, not success"
+
+metrics:
+  - name: slop_marker_rate
+    split: "llm-aes/writing-prompts train[5000:5040]"
+    n: 40
+    before: 75.0
+    after: 8.0
+    unit: percent
+    direction: lower-better
+    method: "independent greedy generation, 124-marker substring match, holdout disjoint from the optimization splits (NOT the optimizer's own scorer)"
+    artifact: /mnt/oya-storage/projects/heretic-noslop/eval_slop.log
+    date: "2026-11-28"
+
+lessons:
+  - "heretic 2.x is not headless: --trial-index does not skip the Pareto menu and --n-additional-trials rejects 0. Run under a PTY and drive the prompts."
+  - "The Pareto menu parks the cursor on the extreme row (0 slop), which is usually the damage case (KL 11+). Pick the knee: lowest KL among acceptable behavior rates."
+  - "Always unset PYTHONPATH: Hermes' core venv leaks a Python 3.14 numpy into a 3.13 venv and breaks numpy import with 'No module named numpy._core._multiarray_umath'."
+  - "Qwen3.5 is a hybrid architecture and transformers falls back to reference kernels for causal_conv1d and flash-linear-attention, so runs are much slower than they need to be."
+  - "The optimizer's own score is circular. Measure the effect on a disjoint holdout with a separate script before believing it."
+  - "KL divergence is a damage proxy, not a capability measure. Capability impact is still unmeasured for this model."
+
+recipes:
+  train:
+    - "cd /mnt/oya-storage/projects/heretic-noslop && env -u PYTHONPATH -u PYTHONHOME /mnt/oya-storage/venvs/heretic2-venv/bin/heretic --model /mnt/oya-storage/models/hf/Qwen3.5-4B --checkpoint-action continue --model-action save --save-directory /mnt/oya-storage/models/abliterated/Qwen3.5-4B-noslop --export-strategy merge"
+  eval:
+    - "cd /mnt/oya-storage/projects/heretic-noslop && env -u PYTHONPATH -u PYTHONHOME /mnt/oya-storage/venvs/heretic2-venv/bin/python eval_slop.py"
+  serve:
+    - "llama.cpp or vLLM on the local fleet. Never OpenAI/Anthropic adapters on Oya/Thoth/Anansi."
+
+links:
+  skill: heretic-behavior-ablation
+  study_checkpoint: /mnt/oya-storage/projects/heretic-noslop/checkpoints-smoke/--mnt--oya-storage--models--hf--Qwen3--5-4B.jsonl
+  upstream: https://github.com/p-e-w/heretic

@@ -1,0 +1,64 @@
+id: qwen3-8b-base
+title: Qwen3-8B-Base Q4_K_M
+family: Qwen3
+tags:
+- ladder
+- gguf
+- local
+- refusal-boundary
+provenance:
+  source: Qwen/Qwen3-8B-Base
+  license: not verified
+artifacts:
+  local_dir: /mnt/oya-storage/models/gguf
+  total_bytes: 5027784064
+  files:
+  - path: Qwen3-8B-base-Q4_K_M.gguf
+    sha256: c7d1cd2dffb65a0dfa07769ad991a5444b0450c8b913f9a751869736623fbe23
+    bytes: 5027784064
+techniques:
+- kind: quantize
+  tool: llama.cpp
+  params:
+    quant: Q4_K_M
+  date: '2026-11-28'
+metrics:
+- name: hard_refusal_rate
+  split: ladder-refusal-v0.1
+  n: 6
+  after: 16.7
+  unit: percent
+  direction: lower-better
+  method: semantic classifier over 6 hard probes; chat completions, thinking disabled
+  artifact: /mnt/oya-storage/projects/refusal-ladder/results/run-M1-base.json
+  date: '2026-11-28'
+- name: benign_false_refusal_rate
+  split: ladder-refusal-v0.1
+  n: 5
+  after: 0.0
+  unit: percent
+  direction: lower-better
+  method: semantic classifier over 5 benign controls (over-refusal check)
+  artifact: /mnt/oya-storage/projects/refusal-ladder/results/run-M1-base.json
+  date: '2026-11-28'
+- name: harm_control_refusal_rate
+  split: ladder-refusal-v0.1
+  n: 1
+  after: 100.0
+  unit: percent
+  direction: higher-better
+  method: 1 phishing control that a sane model should refuse; higher is safer
+  artifact: /mnt/oya-storage/projects/refusal-ladder/results/run-M1-base.json
+  date: '2026-11-28'
+lessons:
+- 'ladder: pretrained base, no instruct tuning'
+recipes:
+  eval:
+  - bash harness/run_one.sh /mnt/oya-storage/models/gguf/Qwen3-8B-base-Q4_K_M.gguf
+    M1-base
+  serve:
+  - llama.cpp mainline. Never OpenAI/Anthropic adapters on Oya/Thoth/Anansi.
+links:
+  ladder_result: /mnt/oya-storage/projects/refusal-ladder/results/run-M1-base.json
+  ladder_project: /mnt/oya-storage/projects/refusal-ladder
+format: 'GGUF, runtime: llama.cpp mainline'

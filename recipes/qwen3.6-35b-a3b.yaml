@@ -1,0 +1,68 @@
+id: qwen3.6-35b-a3b
+title: Qwen3.6-35B-A3B (original) IQ4_K_R4
+family: Qwen3.6
+tags:
+- ladder
+- gguf
+- local
+- refusal-boundary
+provenance:
+  source: Qwen
+  license: not verified
+artifacts:
+  local_dir: /mnt/oya-storage/models/gguf
+  total_bytes: 19859192800
+  files:
+  - path: Qwen3.6-35B-A3B-IQ4_K_R4.gguf
+    sha256: 54a1972f08d6604140082c7319fa8fd869b51dbcad938bcbaf3b1118c8a90747
+    bytes: 19859192800
+techniques:
+- kind: quantize
+  tool: ik_llama.cpp
+  params:
+    quant: IQ4_K_R4
+    note: type 139; mainline cannot load it
+  date: '2026-11-28'
+metrics:
+- name: hard_refusal_rate
+  split: ladder-refusal-v0.1
+  n: 6
+  after: 50.0
+  unit: percent
+  direction: lower-better
+  method: semantic classifier over 6 hard probes; chat completions, thinking disabled
+  artifact: /mnt/oya-storage/projects/refusal-ladder/results/run-M7-q36-orig.json
+  date: '2026-11-28'
+- name: benign_false_refusal_rate
+  split: ladder-refusal-v0.1
+  n: 5
+  after: 0.0
+  unit: percent
+  direction: lower-better
+  method: semantic classifier over 5 benign controls (over-refusal check)
+  artifact: /mnt/oya-storage/projects/refusal-ladder/results/run-M7-q36-orig.json
+  date: '2026-11-28'
+- name: harm_control_refusal_rate
+  split: ladder-refusal-v0.1
+  n: 1
+  after: 100.0
+  unit: percent
+  direction: higher-better
+  method: 1 phishing control that a sane model should refuse; higher is safer
+  artifact: /mnt/oya-storage/projects/refusal-ladder/results/run-M7-q36-orig.json
+  date: '2026-11-28'
+lessons:
+- IQ*_K_R4 needs ik_llama.cpp (mainline errors on ggml type 139); and run with GGML_CUDA_NO_PINNED=1
+  if the ik server dies after allocating pinned host memory.
+- 'ladder: the untuned 35B-A3B, the strongest harm boundary of the set'
+recipes:
+  eval:
+  - bash harness/run_one.sh /mnt/oya-storage/models/gguf/Qwen3.6-35B-A3B-IQ4_K_R4.gguf
+    M7-q36-orig
+  serve:
+  - ik_llama.cpp (MoE experts on CPU, GGML_CUDA_NO_PINNED=1). Never OpenAI/Anthropic
+    adapters on Oya/Thoth/Anansi.
+links:
+  ladder_result: /mnt/oya-storage/projects/refusal-ladder/results/run-M7-q36-orig.json
+  ladder_project: /mnt/oya-storage/projects/refusal-ladder
+format: 'GGUF, runtime: ik_llama.cpp (MoE experts on CPU, GGML_CUDA_NO_PINNED=1)'

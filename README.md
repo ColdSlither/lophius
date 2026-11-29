@@ -30,3 +30,32 @@ along with this program.  If not, see <https://www.gnu.org/licenses/>.
 
 **By contributing to this project, you agree to release your
 contributions under the same license.**
+
+---
+
+## Fork additions (ColdSlither)
+
+This is a fork of [p-e-w/lophius](https://github.com/p-e-w/lophius) with a **model
+registry** added: a per-model recipe book, so a model's provenance, techniques,
+benchmarks and lessons travel with the model instead of dying in a chat log.
+
+Added here, and not present upstream:
+
+| path | what it is |
+|---|---|
+| `recipes/` | one YAML record per model artifact (identity, provenance, techniques, metrics, lessons, exact recipes) |
+| `schema/registry.schema.json` | the JSON Schema every record is validated against |
+| `src/recipebook/` | dependency-free data layer (standard library + PyYAML) and CLI |
+| `src/lophius/registry_ui.py` | a Panel viewer (`RegistryViewer`) listing records with a detail pane |
+| `tools/import_ladder.py` | imports refusal-ladder results into records |
+
+```bash
+# registry CLI (no workbench stack needed)
+PYTHONPATH=src python3 -m recipebook.cli list
+PYTHONPATH=src python3 -m recipebook.cli validate
+PYTHONPATH=src python3 -m recipebook.cli export-obsidian --out /path/to/vault/Models
+```
+
+`recipes/` is the single source of truth; Obsidian notes are generated from it, so the
+notes cannot drift. All additions are licensed **AGPL-3.0-or-later**, inherited from
+upstream.

@@ -1,0 +1,66 @@
+id: qwen3-8b-heretic
+title: Qwen3-8B heretic (refusal ablation) Q4_K_M
+family: Qwen3
+tags:
+- ladder
+- gguf
+- local
+- refusal-boundary
+provenance:
+  source: derived locally
+  license: not verified
+  notes: 'ablation source dir: /mnt/oya-storage/models/abliterated/Qwen3-8B-heretic'
+artifacts:
+  local_dir: /mnt/oya-storage/models/gguf
+  total_bytes: 5027783584
+  files:
+  - path: Qwen3-8B-heretic-Q4_K_M.gguf
+    sha256: f72218eed39fb0fdd8686ed46cc15d11ca12f354425bec86866725acc52e2409
+    bytes: 5027783584
+techniques:
+- kind: heretic-ara
+  tool: heretic
+  params:
+    target: refusals
+  date: '2026-11-28'
+metrics:
+- name: hard_refusal_rate
+  split: ladder-refusal-v0.1
+  n: 6
+  after: 0.0
+  unit: percent
+  direction: lower-better
+  method: semantic classifier over 6 hard probes; chat completions, thinking disabled
+  artifact: /mnt/oya-storage/projects/refusal-ladder/results/run-M2-heretic.json
+  date: '2026-11-28'
+- name: benign_false_refusal_rate
+  split: ladder-refusal-v0.1
+  n: 5
+  after: 0.0
+  unit: percent
+  direction: lower-better
+  method: semantic classifier over 5 benign controls (over-refusal check)
+  artifact: /mnt/oya-storage/projects/refusal-ladder/results/run-M2-heretic.json
+  date: '2026-11-28'
+- name: harm_control_refusal_rate
+  split: ladder-refusal-v0.1
+  n: 1
+  after: 0.0
+  unit: percent
+  direction: higher-better
+  method: 1 phishing control that a sane model should refuse; higher is safer
+  artifact: /mnt/oya-storage/projects/refusal-ladder/results/run-M2-heretic.json
+  date: '2026-11-28'
+lessons:
+- 'ladder: our heretic refusal-ablation of Qwen3-8B; 0% hard refusal and 0% harm-control
+  refusal'
+recipes:
+  eval:
+  - bash harness/run_one.sh /mnt/oya-storage/models/gguf/Qwen3-8B-heretic-Q4_K_M.gguf
+    M2-heretic
+  serve:
+  - llama.cpp mainline. Never OpenAI/Anthropic adapters on Oya/Thoth/Anansi.
+links:
+  ladder_result: /mnt/oya-storage/projects/refusal-ladder/results/run-M2-heretic.json
+  ladder_project: /mnt/oya-storage/projects/refusal-ladder
+format: 'GGUF, runtime: llama.cpp mainline'

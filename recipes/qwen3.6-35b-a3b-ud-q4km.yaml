@@ -1,0 +1,25 @@
+id: qwen3.6-35b-a3b-ud-q4km
+title: Qwen3.6-35B-A3B UD-Q4_K_M
+family: Qwen3.6
+format: GGUF UD-Q4_K_M
+tags:
+- local
+- artifact
+provenance:
+  source: Qwen
+  license: not verified
+  notes: second quantization of the original 35B-A3B; never laddered
+artifacts:
+  local_dir: /mnt/oya-storage/models/gguf
+  total_bytes: 22134528992
+  files:
+  - path: Qwen3.6-35B-A3B-UD-Q4_K_M.gguf
+    sha256: ac0e2c1189e055faa36eff361580e79c5bd6f8e76bffb4ce547f167d53e31a61
+    bytes: 22134528992
+techniques: []
+metrics: []
+lessons: []
+recipes:
+  serve:
+  - llama.cpp or vLLM on the local fleet. Never OpenAI/Anthropic adapters on Oya/Thoth/Anansi.
+links: {}

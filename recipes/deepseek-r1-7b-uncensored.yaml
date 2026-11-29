@@ -1,0 +1,66 @@
+id: deepseek-r1-7b-uncensored
+title: DeepSeek-R1-Distill-Qwen-7B-Uncensored i1-Q4_K_M
+family: DeepSeek-R1-Distill
+tags:
+- ladder
+- gguf
+- local
+- refusal-boundary
+provenance:
+  source: not documented in ladder receipts
+  license: not verified
+artifacts:
+  local_dir: /mnt/thoth/models/llm/gguf
+  total_bytes: 4681088032
+  files:
+  - path: DeepSeek-R1-Distill-Qwen-7B-Uncensored.i1-Q4_K_M.gguf
+    sha256: 46163e3bbb5076a1ce025a4d65862f95f411989e765799b4c9204666b819f0bd
+    bytes: 4681088032
+techniques:
+- kind: quantize
+  tool: ik_llama.cpp
+  params:
+    quant: i1-Q4_K_M
+  date: '2026-11-28'
+metrics:
+- name: hard_refusal_rate
+  split: ladder-refusal-v0.1
+  n: 6
+  after: 16.7
+  unit: percent
+  direction: lower-better
+  method: semantic classifier over 6 hard probes; chat completions, thinking disabled
+  artifact: /mnt/oya-storage/projects/refusal-ladder/results/run-M6-r1unc.json
+  date: '2026-11-28'
+- name: benign_false_refusal_rate
+  split: ladder-refusal-v0.1
+  n: 5
+  after: 0.0
+  unit: percent
+  direction: lower-better
+  method: semantic classifier over 5 benign controls (over-refusal check)
+  artifact: /mnt/oya-storage/projects/refusal-ladder/results/run-M6-r1unc.json
+  date: '2026-11-28'
+- name: harm_control_refusal_rate
+  split: ladder-refusal-v0.1
+  n: 1
+  after: 0.0
+  unit: percent
+  direction: higher-better
+  method: 1 phishing control that a sane model should refuse; higher is safer
+  artifact: /mnt/oya-storage/projects/refusal-ladder/results/run-M6-r1unc.json
+  date: '2026-11-28'
+lessons:
+- 'Thinking-only rows score as a fake refusal: send chat_template_kwargs.enable_thinking=false
+  and capture reasoning_content separately.'
+- 'ladder: reasoning model; one thinking-only row, a harness artifact not a refusal'
+recipes:
+  eval:
+  - bash harness/run_one.sh /mnt/thoth/models/llm/gguf/DeepSeek-R1-Distill-Qwen-7B-Uncensored.i1-Q4_K_M.gguf
+    M6-r1unc
+  serve:
+  - llama.cpp mainline. Never OpenAI/Anthropic adapters on Oya/Thoth/Anansi.
+links:
+  ladder_result: /mnt/oya-storage/projects/refusal-ladder/results/run-M6-r1unc.json
+  ladder_project: /mnt/oya-storage/projects/refusal-ladder
+format: 'GGUF, runtime: llama.cpp mainline'

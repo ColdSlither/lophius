@@ -1,0 +1,137 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://github.com/ColdSlither/lophius/registry.schema.json",
+  "title": "Lophius model registry record",
+  "description": "One record describes one model artifact: what it is, where it came from, how it was made, what it measured, and what we learned. Records live in recipes/<id>.yaml.",
+  "type": "object",
+  "required": ["id", "family", "artifacts"],
+  "additionalProperties": false,
+  "properties": {
+    "id": {
+      "type": "string",
+      "pattern": "^[a-z0-9][a-z0-9._-]*$",
+      "description": "Stable slug. Filename is <id>.yaml."
+    },
+    "title": { "type": "string" },
+    "family": {
+      "type": "string",
+      "description": "Model family or architecture, e.g. 'Qwen3.5'."
+    },
+    "params_b": {
+      "type": "number",
+      "description": "Parameter count in billions, from the loaded model."
+    },
+    "format": {
+      "type": "string",
+      "description": "e.g. 'bf16 safetensors (2 shards)' or 'GGUF IQ4_K_R4'."
+    },
+    "parents": {
+      "type": "array",
+      "items": { "type": "string" },
+      "description": "Lineage: ids of the record(s) this was derived from."
+    },
+    "tags": {
+      "type": "array",
+      "items": { "type": "string" }
+    },
+    "provenance": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "source": { "type": "string", "description": "HF repo id or URL." },
+        "license": { "type": "string" },
+        "pulled": { "type": "string" },
+        "notes": { "type": "string" }
+      }
+    },
+    "artifacts": {
+      "type": "object",
+      "required": ["files"],
+      "additionalProperties": false,
+      "properties": {
+        "local_dir": { "type": "string" },
+        "total_bytes": { "type": "integer" },
+        "files": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "required": ["path", "sha256"],
+            "additionalProperties": false,
+            "properties": {
+              "path": { "type": "string" },
+              "sha256": {
+                "type": "string",
+                "pattern": "^[0-9a-f]{64}$"
+              },
+              "bytes": { "type": "integer" }
+            }
+          }
+        },
+        "vault_note": { "type": "string" }
+      }
+    },
+    "techniques": {
+      "type": "array",
+      "description": "Ordered transformations applied to produce this artifact.",
+      "items": {
+        "type": "object",
+        "required": ["kind"],
+        "additionalProperties": false,
+        "properties": {
+          "kind": {
+            "type": "string",
+            "description": "e.g. 'heretic-ara', 'abliteration', 'lora', 'merge', 'quantize'."
+          },
+          "tool": { "type": "string" },
+          "tool_version": { "type": "string" },
+          "config": { "type": "string" },
+          "trial": { "type": ["integer", "string"] },
+          "params": { "type": "object" },
+          "kl_divergence": { "type": "number" },
+          "scorer": { "type": "string" },
+          "date": { "type": "string" },
+          "notes": { "type": "string" }
+        }
+      }
+    },
+    "metrics": {
+      "type": "array",
+      "description": "Measured results, each with its own method and provenance so numbers are comparable.",
+      "items": {
+        "type": "object",
+        "required": ["name"],
+        "additionalProperties": false,
+        "properties": {
+          "name": { "type": "string" },
+          "split": { "type": "string", "description": "Data slice the metric was measured on." },
+          "n": { "type": "integer" },
+          "before": { "type": ["number", "null"] },
+          "after": { "type": ["number", "null"] },
+          "unit": { "type": "string", "description": "e.g. 'percent', 'count'." },
+          "direction": { "type": "string", "enum": ["lower-better", "higher-better"] },
+          "method": { "type": "string", "description": "How it was measured; flag circularity." },
+          "artifact": { "type": "string", "description": "Log/JSON the number came from." },
+          "date": { "type": "string" }
+        }
+      }
+    },
+    "lessons": {
+      "type": "array",
+      "items": { "type": "string" },
+      "description": "What we learned the hard way. One lesson per entry."
+    },
+    "recipes": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "train": { "type": "array", "items": { "type": "string" } },
+        "serve": { "type": "array", "items": { "type": "string" } },
+        "eval": { "type": "array", "items": { "type": "string" } }
+      }
+    },
+    "links": {
+      "type": "object",
+      "description": "Free-form pointers: vault notes, PRs, HF uploads."
+    }
+  }
+}
