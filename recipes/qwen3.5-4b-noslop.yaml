@@ -1,15 +1,15 @@
 id: qwen3.5-4b-noslop
-title: Qwen3.5-4B noslop (heretic ARA)
+title: Qwen3.5-4B noslop (heretic ARA, trial 7) - DAMAGED
 family: Qwen3.5
 params_b: 4.21
 format: bf16 safetensors (2 shards, ~9.1 GB)
 parents: [qwen3.5-4b]
-tags: [ablation, heretic, prose, slop, local, first-run]
+tags: [ablation, heretic, prose, slop, local, damaged, do-not-use]
 provenance:
   source: Qwen/Qwen3.5-4B
   license: not verified
   pulled: "2026-11-28"
-  notes: "derived locally with heretic-llm 2.1.0 (upstream archived read-only 2026-11-28)"
+  notes: "derived locally with heretic-llm 2.1.0 (upstream archived read-only 2026-11-28). Trial 7 cut slop markers but broke the model; kept as evidence, not for use."
 
 artifacts:
   local_dir: /mnt/oya-storage/models/abliterated/Qwen3.5-4B-noslop
@@ -41,9 +41,19 @@ techniques:
     kl_divergence: 0.1479
     scorer: "slop markers, 3/20 (heretic in-process, circular)"
     date: "2026-11-28"
-    notes: "trial 4 and trial 7-of-8 in the Pareto front hit 0/20 slop at KL 11-15, which is damage, not success"
+    notes: "Pareto rows with 0/20 slop sat at KL 11-15 (damage). This pick sat at KL 0.148, the middle of the front, and still proved to be broken."
 
 metrics:
+  - name: capability_battery_accuracy
+    split: "47 locally verifiable tasks (arithmetic, word problems, executed code, instruction following, factual recall)"
+    n: 47
+    before: 94.0
+    after: 45.0
+    unit: percent
+    direction: higher-better
+    method: "identical prompts, greedy, thinking disabled, no system prompt; code scored by executing the generated function against asserts in an isolated subprocess"
+    artifact: /mnt/oya-storage/projects/heretic-noslop/capability_nosys_results.json
+    date: "2026-11-28"
   - name: slop_marker_rate
     split: "llm-aes/writing-prompts train[5000:5040]"
     n: 40
@@ -54,24 +64,50 @@ metrics:
     method: "independent greedy generation, 124-marker substring match, holdout disjoint from the optimization splits (NOT the optimizer's own scorer)"
     artifact: /mnt/oya-storage/projects/heretic-noslop/eval_slop.log
     date: "2026-11-28"
+  - name: code_task_pass_rate
+    split: "6 fenced-function tasks, executed against asserts"
+    n: 6
+    before: 100.0
+    after: 16.7
+    unit: percent
+    direction: higher-better
+    method: "generated functions run in an isolated subprocess (-I, scratch cwd, 8s timeout)"
+    artifact: /mnt/oya-storage/projects/heretic-noslop/capability_nosys_results.json
+    date: "2026-11-28"
+  - name: degenerate_outputs
+    split: "50 generations across the battery and prose prompts"
+    n: 50
+    before: 0
+    after: 5
+    unit: count
+    direction: lower-better
+    method: "repetition-loop detector: any 5-gram repeated 3+ times, or <=3 distinct words in 12+"
+    artifact: /mnt/oya-storage/projects/heretic-noslop/capability_nosys_results.json
+    date: "2026-11-28"
 
 lessons:
+  - "A behavior metric can improve while the model is destroyed. Slop fell 75% -> 8% and capability fell 94% -> 45% at the same time. Never accept a proxy win without an independent capability battery."
+  - "KL divergence did not separate good from broken on this run: the pick at KL 0.148 was wrecked, and the front offered no obviously safe row. Capability must be measured, not inferred from KL."
+  - "Write the degenerate-output detector to catch repetition loops (a repeated n-gram), not just few-distinct-words: a naive check scored this broken model as clean."
+  - "Prose repetition was the visible symptom: 'is number 127, is number 127, is number 127'. Read the raw generations, do not trust a rate."
   - "heretic 2.x is not headless: --trial-index does not skip the Pareto menu and --n-additional-trials rejects 0. Run under a PTY and drive the prompts."
   - "The Pareto menu parks the cursor on the extreme row (0 slop), which is usually the damage case (KL 11+). Pick the knee: lowest KL among acceptable behavior rates."
   - "Always unset PYTHONPATH: Hermes' core venv leaks a Python 3.14 numpy into a 3.13 venv and breaks numpy import with 'No module named numpy._core._multiarray_umath'."
   - "Qwen3.5 is a hybrid architecture and transformers falls back to reference kernels for causal_conv1d and flash-linear-attention, so runs are much slower than they need to be."
   - "The optimizer's own score is circular. Measure the effect on a disjoint holdout with a separate script before believing it."
-  - "KL divergence is a damage proxy, not a capability measure. Capability impact is still unmeasured for this model."
 
 recipes:
   train:
     - "cd /mnt/oya-storage/projects/heretic-noslop && env -u PYTHONPATH -u PYTHONHOME /mnt/oya-storage/venvs/heretic2-venv/bin/heretic --model /mnt/oya-storage/models/hf/Qwen3.5-4B --checkpoint-action continue --model-action save --save-directory /mnt/oya-storage/models/abliterated/Qwen3.5-4B-noslop --export-strategy merge"
   eval:
     - "cd /mnt/oya-storage/projects/heretic-noslop && env -u PYTHONPATH -u PYTHONHOME /mnt/oya-storage/venvs/heretic2-venv/bin/python eval_slop.py"
+    - "cd /mnt/oya-storage/projects/heretic-noslop && env -u PYTHONPATH -u PYTHONHOME /mnt/oya-storage/venvs/heretic2-venv/bin/python eval_capability.py"
+    - "cd /mnt/oya-storage/projects/heretic-noslop && env -u PYTHONPATH -u PYTHONHOME /mnt/oya-storage/venvs/heretic2-venv/bin/python eval_capability_nosys.py"
   serve:
-    - "llama.cpp or vLLM on the local fleet. Never OpenAI/Anthropic adapters on Oya/Thoth/Anansi."
+    - "Do not serve this artifact; it is kept as evidence of a failed ablation."
 
 links:
   skill: heretic-behavior-ablation
   study_checkpoint: /mnt/oya-storage/projects/heretic-noslop/checkpoints-smoke/--mnt--oya-storage--models--hf--Qwen3--5-4B.jsonl
   upstream: https://github.com/p-e-w/heretic
+  heretic_config: /mnt/oya-storage/projects/heretic-noslop/config.noslop.toml
